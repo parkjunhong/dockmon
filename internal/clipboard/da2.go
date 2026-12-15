@@ -11,7 +11,6 @@
 package clipboard
 
 import (
-	"bytes"
 	"os"
 	"regexp"
 	"strconv"
@@ -83,7 +82,7 @@ func DetectOSC52FromEnv(lookup func(string) string) *bool {
 }
 
 // DetectTerminalOSC52Support는 TUI 초기화 직전 stdin/stdout TTY에 1회 ESC[>c(DA2)를 질의하여
-// OSC 52 지원 여부를 자동 판별하고 터미널 속성을 즉시 원복합니다.
+// 커널 레벨 poll(unix.Poll)로 응답을 완전히 소비·판별한 뒤 터미널 속성을 즉시 원복합니다.
 func DetectTerminalOSC52Support(timeout time.Duration) *bool {
 	inFD := int(os.Stdin.Fd())
 	outFD := int(os.Stdout.Fd())
@@ -108,39 +107,9 @@ func DetectTerminalOSC52Support(timeout time.Duration) *bool {
 		return DetectOSC52FromEnv(os.Getenv)
 	}
 
-	raw := readDA2WithTimeout(os.Stdin, timeout)
+	raw := readDA2FromFD(inFD, timeout)
 	if parsed := ParseDA2OSC52Support(raw); parsed != nil {
 		return parsed
 	}
 	return DetectOSC52FromEnv(os.Getenv)
-}
-
-func readDA2WithTimeout(f *os.File, timeout time.Duration) string {
-	// SetReadDeadline이 지원되는 폴러 FD(일반 TTY/파이프)에서는 데드라인으로 안전히 차단 읽기
-	deadline := time.Now().Add(timeout)
-	if err := f.SetReadDeadline(deadline); err == nil {
-		defer func() {
-			if clrErr := f.SetReadDeadline(time.Time{}); clrErr != nil {
-				return
-			}
-		}()
-		var buf bytes.Buffer
-		tmp := make([]byte, 64)
-		for time.Now().Before(deadline) {
-			n, rerr := f.Read(tmp)
-			if n > 0 {
-				buf.Write(tmp[:n])
-				if bytes.Contains(buf.Bytes(), []byte("\x1b[>")) && bytes.ContainsRune(tmp[:n], 'c') {
-					break
-				}
-			}
-			if rerr != nil {
-				break
-			}
-		}
-		return buf.String()
-	}
-
-	// 폴러 미지원 FD(드문 구형 환경)에서는 보조 환경변수 판별로 안전 폴백
-	return ""
 }

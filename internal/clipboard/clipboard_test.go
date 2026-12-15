@@ -24,7 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/parkjunhong/dockmon/internal/config"
+	"golang.org/x/term"
 )
 
 func TestDOCKMON1ProtocolEncodeDecodeAndLimits(t *testing.T) {
@@ -292,5 +294,59 @@ func TestSetupLocalSSHBridgeIdempotentAndSystemdUnit(t *testing.T) {
 	envMap := ParseSystemdGUIEnv("DISPLAY=:1\nSECRET_TOKEN=ignored\nWAYLAND_DISPLAY=wayland-0\nXAUTHORITY=/run/user/1000/gdm/Xauthority\n")
 	if len(envMap) != 3 || envMap["DISPLAY"] != ":1" || envMap["WAYLAND_DISPLAY"] != "wayland-0" {
 		t.Errorf("ParseSystemdGUIEnv = %v", envMap)
+	}
+}
+
+func TestReadDA2FromPTYDrainsBufferCompletely(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open failed: %v", err)
+	}
+	defer func() {
+		if closeErr := tty.Close(); closeErr != nil {
+			t.Errorf("tty.Close: %v", closeErr)
+		}
+		if closeErr := ptmx.Close(); closeErr != nil {
+			t.Errorf("ptmx.Close: %v", closeErr)
+		}
+	}()
+
+	oldState, err := term.MakeRaw(int(tty.Fd()))
+	if err != nil {
+		t.Fatalf("term.MakeRaw failed: %v", err)
+	}
+	defer func() {
+		if rerr := term.Restore(int(tty.Fd()), oldState); rerr != nil {
+			t.Errorf("term.Restore: %v", rerr)
+		}
+	}()
+
+	// 터미널 에뮬레이터가 Ubuntu 24.04 libvte 0.76 응답(\x1b[>61;7600;1c)을 분할 회신하는 상황 모사
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		if _, werr := ptmx.Write([]byte("\x1b[>61;")); werr != nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+		if _, werr := ptmx.Write([]byte("7600;1c")); werr != nil {
+			return
+		}
+	}()
+
+	raw := readDA2FromFD(int(tty.Fd()), 200*time.Millisecond)
+	if raw != "\x1b[>61;7600;1c" {
+		t.Fatalf("readDA2FromFD() = %q, want %q", raw, "\x1b[>61;7600;1c")
+	}
+	parsed := ParseDA2OSC52Support(raw)
+	if parsed == nil || *parsed {
+		t.Fatalf("ParseDA2OSC52Support(%q) = %v, want false (VTE 61;7600)", raw, parsed)
+	}
+
+	// 버퍼에 잔류 바이트가 0건인지 재확인 (종료 후 쉘 프롬프트 오염 원천 차단 회귀 테스트)
+	leftover := readDA2FromFD(int(tty.Fd()), 25*time.Millisecond)
+	if leftover != "" {
+		t.Fatalf("expected 0 leftover bytes in PTY buffer, got %q", leftover)
 	}
 }
