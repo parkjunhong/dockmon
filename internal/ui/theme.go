@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.1"
+const FileVersion = "2026.12.15.2"
 
 // Theme는 대시보드 전역 UI 요소에 적용하는 시맨틱 tcell.Style 토큰 집합입니다.
 // 순수 값 구조체이므로 여러 고루틴에서 안전하게 읽을 수 있습니다.
@@ -53,6 +53,7 @@ type Theme struct {
 	ActionErr          tcell.Style
 	Dim                tcell.Style
 	DropPreview        tcell.Style
+	ModalBg            tcell.Style
 }
 
 // ResolveTheme는 설정 테마 이름에 대응하는 Theme를 반환합니다.
@@ -112,6 +113,7 @@ func themeTokyoNight() Theme {
 		ActionErr:          tcell.StyleDefault.Background(selDimBg).Foreground(errRed).Bold(true),
 		Dim:                tcell.StyleDefault.Foreground(dimFg),
 		DropPreview:        tcell.StyleDefault.Background(tcell.NewRGBColor(0x2e, 0x3c, 0x64)).Foreground(tcell.ColorWhite).Bold(true),
+		ModalBg:            tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xc0, 0xca, 0xf5)),
 	}
 }
 
@@ -157,6 +159,7 @@ func themeCatppuccinMocha() Theme {
 		ActionErr:          tcell.StyleDefault.Background(selDimBg).Foreground(red).Bold(true),
 		Dim:                tcell.StyleDefault.Foreground(dimFg),
 		DropPreview:        tcell.StyleDefault.Background(tcell.NewRGBColor(0x45, 0x47, 0x5a)).Foreground(tcell.ColorWhite).Bold(true),
+		ModalBg:            tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xcd, 0xd6, 0xf4)),
 	}
 }
 
@@ -190,6 +193,7 @@ func themeHighContrast() Theme {
 		ActionErr:          tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorRed).Bold(true),
 		Dim:                tcell.StyleDefault.Foreground(tcell.ColorSilver),
 		DropPreview:        tcell.StyleDefault.Background(tcell.ColorBlue).Foreground(tcell.ColorWhite).Bold(true),
+		ModalBg:            tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite),
 	}
 }
 
@@ -223,5 +227,6 @@ func themeClassic() Theme {
 		ActionErr:          tcell.StyleDefault.Foreground(tcell.ColorRed).Bold(true),
 		Dim:                tcell.StyleDefault.Foreground(tcell.ColorGray),
 		DropPreview:        tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorWhite).Bold(true),
+		ModalBg:            tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite),
 	}
 }
