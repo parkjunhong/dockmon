@@ -5,10 +5,10 @@
 ---
 
 ## Phase 0: 프로젝트 부트스트랩 및 기반 인프라
-- [ ] `go mod init github.com/parkjunhong/dockmon` (최소 `go 1.23`, 로컬 `go 1.27.4` 검증)
-- [ ] `Makefile` 작성 (`build`, `test`, `race`, `vet`, `cross-build`, `clean`)
-- [ ] `cmd/dockmon/main.go`: Long Option 전용 CLI 파서 (`--help`, `--version`, `--once`, `--interval`, `--config`, `--clipboard-bridge`, `--bridge-port`, `--bridge-socket`, `--setup-ssh-bridge`, `--verbose`)
-- [ ] `internal/config`: `GeneralConfig`, `ColumnSpec`, `config.json` v1 호환 로더/원자적 저장(`0600`)/mtime 핫리로드 + 단위 테스트
+- [x] `go mod init github.com/parkjunhong/dockmon` (최소 `go 1.23`, 로컬 `go 1.27.4` 검증)
+- [x] `Makefile` 작성 (`build`, `test`, `race`, `vet`, `cross-build`, `clean`)
+- [x] `cmd/dockmon/main.go`: Long Option 전용 CLI 파서 (`--help`, `--version`, `--once`, `--interval`, `--config`, `--clipboard-bridge`, `--bridge-port`, `--bridge-socket`, `--setup-ssh-bridge`, `--verbose` + `--mouse-scroll-lines`, `--running-only`, `--no-dangling-images`, `--format`)
+- [x] `internal/config`: `GeneralConfig`, `ColumnSpec`, `config.json` v1 호환 로더/원자적 저장(`0600`)/mtime 핫리로드 + 단위 테스트
 
 ## Phase 1: Docker Engine API · systemd/compose · 브릿지 네트워크 백엔드
 - [ ] `internal/docker/env.go`: Rootful / Rootless Docker 소켓 자동 감지
