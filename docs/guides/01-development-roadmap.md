@@ -11,12 +11,12 @@
 - [x] `internal/config`: `GeneralConfig`, `ColumnSpec`, `config.json` v1 호환 로더/원자적 저장(`0600`)/mtime 핫리로드 + 단위 테스트
 
 ## Phase 1: Docker Engine API · systemd/compose · 브릿지 네트워크 백엔드
-- [ ] `internal/docker/env.go`: Rootful / Rootless Docker 소켓 자동 감지
-- [ ] `internal/docker/client.go`: 표준 `net/http` over Unix 소켓 경량 Docker Engine API 클라이언트 (`containers`, `images`, `networks`, `events`, `logs`, `pull`)
-- [ ] `internal/docker/systemd.go` & `registry.go`: system/user systemd 유닛·래퍼·drop-in 색인, 실시간 `is-active` 대조, `registry.json` 영속화
-- [ ] `internal/network/`: `/proc/net/dev` 실시간 RX/TX 계측 + 브릿지 생성/수정(별칭·고정 IP 복원)/삭제 + CIDR 검증
-- [ ] `internal/docker/store.go`: `docker events` 실시간 푸시 + 주기적 정합성 보정 백그라운드 스토어
-- [ ] `--once` 비대화형 스냅샷 출력 + stderr TTY 스피너 완성 및 단위 테스트
+- [x] `internal/docker/env.go`: Rootful / Rootless Docker 소켓 자동 감지
+- [x] `internal/docker/client.go`: 표준 `net/http` over Unix 소켓 경량 Docker Engine API 클라이언트 (`containers`, `images`, `networks`, `events`, `logs`, `pull`)
+- [x] `internal/docker/systemd.go` & `registry.go`: system/user systemd 유닛·래퍼·drop-in 색인, 실시간 `is-active` 대조, `registry.json` 영속화
+- [x] `internal/network/`: `/proc/net/dev` 실시간 RX/TX 계측 + 브릿지 생성/수정(별칭·고정 IP 복원)/삭제 + CIDR 검증
+- [x] `internal/docker/store.go`: `docker events` 실시간 푸시 + 주기적 정합성 보정 백그라운드 스토어
+- [x] `--once` 비대화형 스냅샷 출력 + stderr TTY 스피너 완성 및 단위 테스트
 
 ## Phase 2: TUI 엔진 · TrueColor 테마 · 4패널 대시보드 (`[1]`~`[4]`)
 - [ ] `internal/ui/theme.go`: 24-bit TrueColor 테마 4종(`tokyo-night`, `catppuccin-mocha`, `high-contrast`, `classic`) + 16/256색 자동 폴백

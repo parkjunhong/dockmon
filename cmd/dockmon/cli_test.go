@@ -13,13 +13,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parkjunhong/dockmon/internal/config"
+	"github.com/parkjunhong/dockmon/internal/docker"
+	"github.com/parkjunhong/dockmon/internal/network"
 )
 
 func TestParseArgsAllLongOptions(t *testing.T) {
@@ -216,8 +220,7 @@ func TestRunVerboseAndPhaseStubs(t *testing.T) {
 		wantCode int
 		wantErr  string
 	}{
-		{"once verbose", []string{"--config", cfgPath, "--once", "--verbose"}, false, exitNotImplemented, "theme=classic"},
-		{"clipboard-bridge", []string{"--config", cfgPath, "--clipboard-bridge", "--verbose"}, false, exitNotImplemented, "Phase 5"},
+		{"clipboard-bridge", []string{"--config", cfgPath, "--clipboard-bridge", "--verbose"}, false, exitNotImplemented, "theme=classic"},
 		{"setup-ssh-bridge", []string{"--config", cfgPath, "--setup-ssh-bridge", "--verbose"}, false, exitNotImplemented, "Phase 5"},
 		{"tui with tty", []string{"--config", cfgPath}, true, exitNotImplemented, "Phase 2"},
 	}
@@ -238,5 +241,126 @@ func TestRunVerboseAndPhaseStubs(t *testing.T) {
 				t.Errorf("stderr = %q, want substring %q", errBuf.String(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestRunOnceTableJSONAndFailure(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	mockSnap := docker.MonitorSnapshot{
+		Timestamp: "2026-12-15 16:00:00",
+		ModeLabel: "Rootful",
+		DockerOK:  true,
+		Containers: []docker.ContainerRecord{
+			{
+				IDShort: "abcdef123456",
+				Names:   "api-server",
+				Status:  "Up 1 hour",
+				Image:   "golang:1.23",
+				Ports:   "0.0.0.0:8080->8080/tcp",
+				Launch:  docker.LaunchInfo{Mode: "compose"},
+			},
+		},
+		Images: []docker.ImageRecord{
+			{
+				IDShort:    "111122223333",
+				Repository: "golang",
+				Tag:        "1.23",
+				Created:    "2 days ago",
+				DiskUsage:  "810MB",
+				Extra:      "U",
+			},
+		},
+		Networks: []network.BridgeNetworkRecord{
+			{
+				IDShort:   "net123456789",
+				Name:      "bridge",
+				BridgeDev: "docker0",
+				Subnet:    "172.17.0.0/16",
+				Gateway:   "172.17.0.1",
+				RxBPS:     1024,
+				TxBPS:     2048,
+				Containers: []network.BridgeContainerEndpoint{
+					{ContainerID: "abcdef123456", Name: "api-server", IPv4Address: "172.17.0.2/16", MACAddress: "02:42:ac:11:00:02"},
+				},
+			},
+		},
+	}
+
+	deps := runtimeDeps{
+		isTTY:       func() bool { return false },
+		isStderrTTY: func() bool { return false },
+		collectOnce: func(_ context.Context, _ docker.CollectorOptions) (docker.MonitorSnapshot, error) {
+			return mockSnap, nil
+		},
+	}
+
+	// 1. table 출력 검증
+	var out, errBuf bytes.Buffer
+	err := runWithDeps(context.Background(), []string{"--config", cfgPath, "--once", "--verbose"}, &out, &errBuf, deps)
+	if exitCode(err) != 0 {
+		t.Fatalf("--once table exit code = %d, err = %v", exitCode(err), err)
+	}
+	if !strings.Contains(out.String(), "[1] CONTAINERS (1)") ||
+		!strings.Contains(out.String(), "api-server") ||
+		!strings.Contains(out.String(), "[2] IMAGES (1)") ||
+		!strings.Contains(out.String(), "[3] BRIDGE NETWORKS (1)") {
+		t.Errorf("--once table output missing expected content:\n%s", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "[DEBUG]") {
+		t.Errorf("--verbose should write debug log to stderr")
+	}
+
+	// 2. json 출력 검증
+	out.Reset()
+	errBuf.Reset()
+	err = runWithDeps(context.Background(), []string{"--config", cfgPath, "--once", "--format", "json"}, &out, &errBuf, deps)
+	if exitCode(err) != 0 {
+		t.Fatalf("--once json exit code = %d, err = %v", exitCode(err), err)
+	}
+	var parsed onceJSONPayload
+	if jErr := json.Unmarshal(out.Bytes(), &parsed); jErr != nil {
+		t.Fatalf("--once json invalid: %v\n%s", jErr, out.String())
+	}
+	if !parsed.DockerOK || parsed.Version != FileVersion || len(parsed.Containers) != 1 || len(parsed.Networks) != 1 {
+		t.Errorf("parsed JSON unexpected: %+v", parsed)
+	}
+
+	// 3. DockerOK=false 오류 종료 코드 1 검증
+	failDeps := deps
+	failDeps.collectOnce = func(_ context.Context, _ docker.CollectorOptions) (docker.MonitorSnapshot, error) {
+		return docker.MonitorSnapshot{
+			Timestamp: "2026-12-15 16:00:00",
+			ModeLabel: "Rootful",
+			DockerOK:  false,
+			Error:     "permission denied",
+		}, nil
+	}
+	out.Reset()
+	errBuf.Reset()
+	err = runWithDeps(context.Background(), []string{"--config", cfgPath, "--once"}, &out, &errBuf, failDeps)
+	if exitCode(err) != 1 {
+		t.Fatalf("--once failure exit code = %d, want 1", exitCode(err))
+	}
+	if !strings.Contains(errBuf.String(), "permission denied") {
+		t.Errorf("stderr = %q, want permission denied", errBuf.String())
+	}
+}
+
+func TestStepSpinnerLifecycleAndCancel(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sp := StartStepSpinner(ctx, &buf, true, "테스트 작업")
+	time.Sleep(180 * time.Millisecond)
+	sp.Stop("완료", true)
+	sp.Clear()
+
+	if !strings.Contains(buf.String(), "테스트 작업") || !strings.Contains(buf.String(), "완료") {
+		t.Errorf("spinner output unexpected: %q", buf.String())
 	}
 }
