@@ -18,6 +18,7 @@ import (
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/network"
+	"github.com/parkjunhong/dockmon/internal/terminal"
 )
 
 // Span은 단일 행 내부의 수평 히트테스트 구간 [StartX, EndX)을 나타냅니다.
@@ -65,11 +66,15 @@ type RenderState struct {
 	EventsLive       bool
 	Paused           bool
 	IntervalSec      float64
-	ActiveFocus      string // "containers" | "images" | "bridges" | "detail"
+	ActiveFocus      string // "containers" | "images" | "bridges" | "detail" | "terminal"
 	TopActiveTab     string // "containers" | "images"
 	ResizeMode       bool
 	StatusNote       string
+	HoverNote        string
 	TerminalOpen     bool
+	Terminal         *terminal.Workspace
+	TerminalOpts     TerminalRenderOpts
+	Overlay          OverlayState
 	ContainerColumns []config.ColumnSpec
 	ImageColumns     []config.ColumnSpec
 	BridgeColumns    []config.ColumnSpec
@@ -161,6 +166,15 @@ func (r *Renderer) Render(screen tcell.Screen, rs RenderState) RenderResult {
 		rs.ActiveFocus == "detail",
 		rs.DetailScrollY,
 	)
+
+	if layout.TerminalPane != nil && rs.Terminal != nil {
+		RenderTerminalWorkspace(screen, *layout.TerminalPane, r.theme, rs.Terminal, rs.TerminalOpts)
+	}
+
+	if rs.Overlay.PanelSelection != nil {
+		RenderPanelSelectionOverlay(screen, *rs.Overlay.PanelSelection)
+	}
+	RenderResizeOverlays(screen, layout, rs.Terminal, r.theme, rs.Overlay)
 
 	r.renderFooter(screen, layout.Footer, rs, layout)
 
@@ -256,6 +270,10 @@ func (r *Renderer) renderFooter(screen tcell.Screen, rect PanelRect, rs RenderSt
 		}
 	case rs.StatusNote != "":
 		text = " " + SanitizeText(rs.StatusNote)
+	case rs.HoverNote != "":
+		text = " " + SanitizeText(rs.HoverNote)
+	case rs.ActiveFocus == "terminal" && layout.TerminalPane != nil:
+		text = " [TERMINAL] [Ctrl+]] Dashboard  [F6] Split-H  [F7] Split-V  [F8] Cycle  [Shift+Alt+Arrows] Move  [F4] Hide"
 	default:
 		termHint := ""
 		if layout.TerminalAutoHidden {

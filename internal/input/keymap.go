@@ -17,7 +17,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.1"
+const FileVersion = "2026.12.15.2"
 
 // Action은 TUI 이벤트 루프가 처리할 논리적 사용자 명령 열거형입니다.
 type Action int
@@ -72,6 +72,16 @@ const (
 	ActionPull
 	ActionNew
 	ActionEdit
+	ActionReturnDashboard
+	ActionSplitTermH
+	ActionSplitTermV
+	ActionCycleTerm
+	ActionTermNavUp
+	ActionTermNavDown
+	ActionTermNavLeft
+	ActionTermNavRight
+	ActionTermScrollUp
+	ActionTermScrollDown
 )
 
 // KeyEventResult는 tcell.EventKey를 해석한 논리적 액션 및 선택적 상태바 안내 문구입니다.
@@ -147,10 +157,13 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 	mod := ev.Modifiers()
 	hasShift := (mod & tcell.ModShift) != 0
 	hasCtrl := (mod & tcell.ModCtrl) != 0
+	hasAlt := (mod & tcell.ModAlt) != 0
 
 	switch ev.Key() {
 	case tcell.KeyCtrlC:
 		return KeyEventResult{Action: ActionForceQuit}
+	case tcell.KeyCtrlRightSq:
+		return KeyEventResult{Action: ActionReturnDashboard}
 	case tcell.KeyEscape:
 		return KeyEventResult{Action: ActionCancel}
 	case tcell.KeyTab:
@@ -163,16 +176,25 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 	case tcell.KeyEnter:
 		return KeyEventResult{Action: ActionInspect}
 	case tcell.KeyUp:
+		if hasShift && hasAlt {
+			return KeyEventResult{Action: ActionTermNavUp}
+		}
 		if hasShift {
 			return KeyEventResult{Action: ActionResizeUp}
 		}
 		return KeyEventResult{Action: ActionMoveUp}
 	case tcell.KeyDown:
+		if hasShift && hasAlt {
+			return KeyEventResult{Action: ActionTermNavDown}
+		}
 		if hasShift {
 			return KeyEventResult{Action: ActionResizeDown}
 		}
 		return KeyEventResult{Action: ActionMoveDown}
 	case tcell.KeyLeft:
+		if hasShift && hasAlt {
+			return KeyEventResult{Action: ActionTermNavLeft}
+		}
 		if hasCtrl {
 			return KeyEventResult{Action: ActionResizeTermLeft}
 		}
@@ -181,6 +203,9 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 		}
 		return KeyEventResult{Action: ActionMoveLeft}
 	case tcell.KeyRight:
+		if hasShift && hasAlt {
+			return KeyEventResult{Action: ActionTermNavRight}
+		}
 		if hasCtrl {
 			return KeyEventResult{Action: ActionResizeTermRight}
 		}
@@ -189,8 +214,14 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 		}
 		return KeyEventResult{Action: ActionMoveRight}
 	case tcell.KeyPgUp:
+		if hasShift {
+			return KeyEventResult{Action: ActionTermScrollUp}
+		}
 		return KeyEventResult{Action: ActionPageUp}
 	case tcell.KeyPgDn:
+		if hasShift {
+			return KeyEventResult{Action: ActionTermScrollDown}
+		}
 		return KeyEventResult{Action: ActionPageDown}
 	case tcell.KeyHome:
 		return KeyEventResult{Action: ActionHome}
@@ -204,6 +235,12 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 		return KeyEventResult{Action: ActionToggleTerminal}
 	case tcell.KeyF5:
 		return KeyEventResult{Action: ActionRefresh}
+	case tcell.KeyF6:
+		return KeyEventResult{Action: ActionSplitTermH}
+	case tcell.KeyF7:
+		return KeyEventResult{Action: ActionSplitTermV}
+	case tcell.KeyF8:
+		return KeyEventResult{Action: ActionCycleTerm}
 	case tcell.KeyF9:
 		return KeyEventResult{Action: ActionCopyView}
 	case tcell.KeyRune:
@@ -276,4 +313,62 @@ func translateRuneAction(r rune) KeyEventResult {
 		res.Action = ActionNone
 	}
 	return res
+}
+
+// TranslateTerminalKey는 [5] TERMINAL 포커스 중에 dockmon이 최우선 가로채기해야 하는 제어 키만 판별합니다.
+// 해당하지 않는 모든 키(Ctrl+C, 한글 입력 포함)는 ActionNone을 반환해 PTY로 원문 전달합니다.
+func TranslateTerminalKey(ev *tcell.EventKey) Action {
+	if ev == nil {
+		return ActionNone
+	}
+	mod := ev.Modifiers()
+	hasShift := (mod & tcell.ModShift) != 0
+	hasAlt := (mod & tcell.ModAlt) != 0
+	hasCtrl := (mod & tcell.ModCtrl) != 0
+
+	switch ev.Key() {
+	case tcell.KeyCtrlRightSq:
+		return ActionReturnDashboard
+	case tcell.KeyF4:
+		return ActionToggleTerminal
+	case tcell.KeyF5:
+		return ActionRefresh
+	case tcell.KeyF6:
+		return ActionSplitTermH
+	case tcell.KeyF7:
+		return ActionSplitTermV
+	case tcell.KeyF8:
+		return ActionCycleTerm
+	case tcell.KeyF9:
+		return ActionCopyView
+	case tcell.KeyUp:
+		if hasShift && hasAlt {
+			return ActionTermNavUp
+		}
+	case tcell.KeyDown:
+		if hasShift && hasAlt {
+			return ActionTermNavDown
+		}
+	case tcell.KeyLeft:
+		if hasShift && hasAlt {
+			return ActionTermNavLeft
+		}
+	case tcell.KeyRight:
+		if hasShift && hasAlt {
+			return ActionTermNavRight
+		}
+	case tcell.KeyPgUp:
+		if hasShift {
+			return ActionTermScrollUp
+		}
+	case tcell.KeyPgDn:
+		if hasShift {
+			return ActionTermScrollDown
+		}
+	case tcell.KeyRune:
+		if hasCtrl && ev.Rune() == ']' {
+			return ActionReturnDashboard
+		}
+	}
+	return ActionNone
 }

@@ -11,6 +11,8 @@
 package input
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
@@ -101,5 +103,122 @@ func TestTranslateKeyActionsAndModifiers(t *testing.T) {
 	res := TranslateKey(tcell.NewEventKey(tcell.KeyRune, '가', tcell.ModNone))
 	if res.Action != ActionNone || res.Hint == "" {
 		t.Fatalf("composed syllable event unexpected: %+v", res)
+	}
+}
+
+func TestTranslateTerminalKeyInterceptAndPassThrough(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		ev   *tcell.EventKey
+		want Action
+	}{
+		{"ctrl-]", tcell.NewEventKey(tcell.KeyCtrlRightSq, 0, tcell.ModCtrl), ActionReturnDashboard},
+		{"f4", tcell.NewEventKey(tcell.KeyF4, 0, tcell.ModNone), ActionToggleTerminal},
+		{"f6", tcell.NewEventKey(tcell.KeyF6, 0, tcell.ModNone), ActionSplitTermH},
+		{"f7", tcell.NewEventKey(tcell.KeyF7, 0, tcell.ModNone), ActionSplitTermV},
+		{"f8", tcell.NewEventKey(tcell.KeyF8, 0, tcell.ModNone), ActionCycleTerm},
+		{"shift-alt-up", tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModShift|tcell.ModAlt), ActionTermNavUp},
+		{"shift-alt-right", tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModShift|tcell.ModAlt), ActionTermNavRight},
+		{"shift-pgup", tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModShift), ActionTermScrollUp},
+		{"ctrl-c passes to PTY", tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl), ActionNone},
+		{"korean passes to PTY", tcell.NewEventKey(tcell.KeyRune, 'ㅂ', tcell.ModNone), ActionNone},
+	}
+
+	for _, tc := range cases {
+		if got := TranslateTerminalKey(tc.ev); got != tc.want {
+			t.Errorf("TranslateTerminalKey(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDetectHoverTitlePriorityOverHorizontalDivider(t *testing.T) {
+	t.Parallel()
+
+	// 가로 분할(H)된 상/하 터미널에서 하단 패인 #2의 타이틀 바(y=16)가 divider_pos(16)와 겹치는 상황
+	geo := MouseGeometry{
+		FooterY:      31,
+		TopPanel:     Rect{Y: 1, X: 0, H: 15, W: 80},
+		BridgeList:   Rect{Y: 16, X: 0, H: 15, W: 40},
+		BridgeDetail: Rect{Y: 16, X: 40, H: 15, W: 40},
+		HasTerminal:  true,
+		TerminalPane: Rect{Y: 1, X: 80, H: 30, W: 60},
+		TermLeaves: []TermLeafHit{
+			{
+				PaneID:    1,
+				Rect:      Rect{Y: 1, X: 80, H: 15, W: 60},
+				TitleSpan: Span{StartX: 82, EndX: 100},
+				BtnHSpan:  Span{StartX: 132, EndX: 135},
+				BtnVSpan:  Span{StartX: 135, EndX: 138},
+			},
+			{
+				PaneID:    2,
+				Rect:      Rect{Y: 16, X: 80, H: 15, W: 60},
+				TitleSpan: Span{StartX: 82, EndX: 100},
+				BtnHSpan:  Span{StartX: 132, EndX: 135},
+				BtnVSpan:  Span{StartX: 135, EndX: 138},
+			},
+		},
+		TermSplits: []TermSplitHit{
+			{
+				SplitID:     1,
+				Orientation: "H",
+				Rect:        Rect{Y: 1, X: 80, H: 30, W: 60},
+				DividerPos:  16,
+			},
+		},
+	}
+
+	// 하단 패인 타이틀 바 클릭: term_node가 아닌 term_title이 최우선 판정되어야 함
+	ht := DetectHover(geo, 88, 16)
+	if ht.Kind != HoverTermTitle || ht.ID != 2 || ht.Pointer != "grab" {
+		t.Fatalf("DetectHover(88, 16) = %+v, want HoverTermTitle ID=2 grab", ht)
+	}
+
+	// 타이틀 바 밖(x=110, y=16)은 내부 분할선 term_node로 판정
+	ht = DetectHover(geo, 110, 16)
+	if ht.Kind != HoverTermNode || ht.ID != 1 || ht.Pointer != "ns-resize" {
+		t.Fatalf("DetectHover(110, 16) = %+v, want HoverTermNode ID=1 ns-resize", ht)
+	}
+
+	// 분할 버튼 우선 판정
+	ht = DetectHover(geo, 133, 16)
+	if ht.Kind != HoverTermBtnH || ht.ID != 2 {
+		t.Fatalf("DetectHover(133, 16) = %+v, want HoverTermBtnH ID=2", ht)
+	}
+
+	// 대시보드 경계선 3종
+	if got := DetectHover(geo, 80, 10); got.Kind != HoverTermSplit || got.Pointer != "ew-resize" {
+		t.Errorf("term_split hover = %+v", got)
+	}
+	if got := DetectHover(geo, 20, 15); got.Kind != HoverDashV || got.Pointer != "ns-resize" {
+		t.Errorf("dash_v hover = %+v", got)
+	}
+	if got := DetectHover(geo, 39, 22); got.Kind != HoverDashH || got.Pointer != "ew-resize" {
+		t.Errorf("dash_h hover = %+v", got)
+	}
+
+	// OSC 22 중복 출력 억제 검증
+	var buf bytes.Buffer
+	pw := NewOSC22PointerWriter(&buf)
+	pw.SetPointer("ew-resize")
+	pw.SetPointer("ew-resize")
+	pw.SetPointer("default")
+	if buf.String() != "\x1b]22;ew-resize\x07\x1b]22;default\x07" {
+		t.Errorf("OSC22 output = %q", buf.String())
+	}
+
+	// 영역 클램핑 및 상태바 문구 검증
+	inner := geo.TopPanel.InnerRect()
+	cx, cy := inner.Clamp(999, -5)
+	if cx != inner.X+inner.W-1 || cy != inner.Y {
+		t.Errorf("Clamp(999, -5) = (%d, %d), want (%d, %d)", cx, cy, inner.X+inner.W-1, inner.Y)
+	}
+	if !strings.Contains(SelectionDragStatusNote("[1]", "menu"), "놓으면 선택 메뉴") {
+		t.Errorf("menu status note mismatch")
+	}
+	if !strings.Contains(SelectionDragStatusNote("[1]", "auto_copy"), "놓으면 복사") {
+		t.Errorf("auto_copy status note mismatch")
 	}
 }

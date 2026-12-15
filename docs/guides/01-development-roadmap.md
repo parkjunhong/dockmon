@@ -34,10 +34,10 @@
 - [x] 컨테이너 `[S/s]`, `[R/r]`, `[D/d]`, `[X/x]` 제어 액션 연동
 
 ## Phase 4: BSP 분할 내부 터미널 (`[5] TERMINAL`) 및 정밀 마우스 UX
-- [ ] `internal/terminal/`: `creack/pty` + 네이티브 VT100 파서(`vim`/`htop`/256·TrueColor/대체 화면) + `$SHELL`(macOS `-l`) + `exit` 즉시 닫기
-- [ ] BSP 분할 트리(`F6` 가로, `F7` 세로, `F8` 순환, `Shift+Alt+방향키` 공간 이동, `Ctrl+]` 복귀)
-- [ ] `internal/input/mouse.go`: 경계선 호버(노란색 + OSC 22 커서), 드래그 리사이즈 지시자, 타이틀 바 우선순위 히트테스트 + 드래그 도킹 반투명 프리뷰
-- [ ] 전 패널(`[1]`~`[5]`) 영역 한정 `Ctrl + 좌클릭 드래그` 반전 선택 + 미니 선택 메뉴(`Copy` / `Paste to [5.x]` / `Cancel`)
+- [x] `internal/terminal/`: `creack/pty` + 네이티브 VT100 파서(`vim`/`htop`/256·TrueColor/대체 화면) + `$SHELL`(macOS `-l`) + `exit` 즉시 닫기
+- [x] BSP 분할 트리(`F6` 가로, `F7` 세로, `F8` 순환, `Shift+Alt+방향키` 공간 이동, `Ctrl+]` 복귀)
+- [x] `internal/input/mouse.go`: 경계선 호버(노란색 + OSC 22 커서), 드래그 리사이즈 지시자, 타이틀 바 우선순위 히트테스트 + 드래그 도킹 반투명 프리뷰
+- [x] 전 패널(`[1]`~`[5]`) 영역 한정 `Ctrl + 좌클릭 드래그` 반전 선택 + 미니 선택 메뉴(`Copy` / `Paste to [5.x]` / `Cancel`)
 
 ## Phase 5: 클립보드 · Write-Only SSH 브릿지 · DA2 (`61/65`)
 - [ ] `internal/clipboard/`: `DOCKMON1` 브릿지 서버·클라이언트 (프로토콜 100% 호환 — 기존 Python/Go 혼용 가능!)

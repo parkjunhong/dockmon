@@ -23,6 +23,7 @@ import (
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/input"
 	"github.com/parkjunhong/dockmon/internal/network"
+	"github.com/parkjunhong/dockmon/internal/terminal"
 	"github.com/parkjunhong/dockmon/internal/ui"
 )
 
@@ -31,15 +32,18 @@ var ErrMissingDependency = errors.New("필수 의존성(Store 또는 ConfigManag
 
 // Options는 TUI App 인스턴스 생성 시 전달하는 구성 옵션입니다.
 type Options struct {
-	Store         *docker.DataStore
-	ConfigManager *config.Manager
-	VersionTitle  string
-	ShortTitle    string
-	Screen        tcell.Screen
+	Store           *docker.DataStore
+	ConfigManager   *config.Manager
+	VersionTitle    string
+	ShortTitle      string
+	Screen          tcell.Screen
+	ShellCmd        string
+	TerminalFactory terminal.PaneFactory
+	PointerWriter   input.PointerWriter
 }
 
-// App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드, 10종 모달 및
-// 비동기 Docker 제어 액션을 조율합니다.
+// App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드, 10종 모달,
+// [5] BSP 내부 터미널 및 정밀 마우스 UX를 조율합니다.
 type App struct {
 	store        *docker.DataStore
 	cfgMgr       *config.Manager
@@ -48,6 +52,8 @@ type App struct {
 	customScreen tcell.Screen
 	renderer     *ui.Renderer
 	state        *State
+	terminalWS   *terminal.Workspace
+	pointer      input.PointerWriter
 
 	runCtx        context.Context
 	bgWg          sync.WaitGroup
@@ -66,7 +72,15 @@ func NewApp(opts Options) (*App, error) {
 		return nil, ErrMissingDependency
 	}
 	gen := opts.ConfigManager.General()
-	return &App{
+	ptr := opts.PointerWriter
+	if ptr == nil {
+		if opts.Screen != nil {
+			ptr = input.NopPointerWriter{}
+		} else {
+			ptr = input.NewTTYPointerWriter()
+		}
+	}
+	a := &App{
 		store:        opts.Store,
 		cfgMgr:       opts.ConfigManager,
 		versionTitle: opts.VersionTitle,
@@ -74,9 +88,16 @@ func NewApp(opts Options) (*App, error) {
 		customScreen: opts.Screen,
 		renderer:     ui.NewRenderer(gen.Theme),
 		state:        NewState(),
+		pointer:      ptr,
 		notifyCh:     make(chan struct{}, 1),
 		actionCh:     make(chan actionResultMsg, 16),
-	}, nil
+	}
+	if opts.TerminalFactory != nil {
+		a.terminalWS = terminal.NewWorkspaceWithFactory(opts.TerminalFactory, a.notifyRender)
+	} else {
+		a.terminalWS = terminal.NewWorkspace(opts.ShellCmd, a.notifyRender)
+	}
+	return a, nil
 }
 
 // Run은 tcell 화면과 DataStore를 초기화하고 ctx 취소 또는 종료 확정까지 메인 이벤트 루프를 실행합니다.
@@ -99,7 +120,7 @@ func (a *App) Run(parentCtx context.Context) error {
 		return fmt.Errorf("터미널 화면 초기화 실패: %w", err)
 	}
 
-	screen.EnableMouse(tcell.MouseButtonEvents)
+	screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseMotionEvents | tcell.MouseDragEvents)
 	screen.Clear()
 
 	a.store.Start(ctx)
@@ -124,7 +145,11 @@ func (a *App) Run(parentCtx context.Context) error {
 	}()
 
 	defer func() {
+		a.pointer.SetPointer("default")
 		a.state.Modal.CloseAll()
+		if a.terminalWS != nil {
+			a.terminalWS.CloseAll()
+		}
 		cancel()
 		unsub()
 		a.store.Stop()
@@ -152,6 +177,7 @@ func (a *App) Run(parentCtx context.Context) error {
 		case <-subCh:
 			dirty = true
 		case <-a.notifyCh:
+			a.pruneExitedTerminals()
 			dirty = true
 		case msg := <-a.actionCh:
 			a.state.SetStatus(msg.status, 4*time.Second)
@@ -160,6 +186,9 @@ func (a *App) Run(parentCtx context.Context) error {
 			}
 			dirty = true
 		case <-housekeeping.C:
+			if a.pruneExitedTerminals() {
+				dirty = true
+			}
 			if reloaded, err := a.cfgMgr.ReloadIfChanged(); err == nil && reloaded {
 				gen := a.cfgMgr.General()
 				a.renderer.SetTheme(gen.Theme)
@@ -171,20 +200,28 @@ func (a *App) Run(parentCtx context.Context) error {
 				dirty = true
 			}
 		case ev := <-evCh:
-			if !a.handleEvent(screen, ev) || a.quitRequested {
-				running = false
-				break
-			}
-			dirty = true
-
-			for drained := 0; drained < 32 && running && !a.quitRequested; drained++ {
+			batch := make([]tcell.Event, 0, 33)
+			batch = append(batch, ev)
+			for drained := 0; drained < 32; drained++ {
 				select {
 				case nextEv := <-evCh:
-					if !a.handleEvent(screen, nextEv) || a.quitRequested {
-						running = false
-					}
+					batch = append(batch, nextEv)
 				default:
 					drained = 32
+				}
+			}
+			// 연속 순수 마우스 모션 이벤트 Coalescing(마지막 모션만 적용)
+			for i := 0; i < len(batch) && running && !a.quitRequested; i++ {
+				curEv := batch[i]
+				if isPureMouseMotion(curEv) && i+1 < len(batch) && isPureMouseMotion(batch[i+1]) {
+					continue
+				}
+				keepRunning, changed := a.handleEvent(screen, curEv)
+				if changed {
+					dirty = true
+				}
+				if !keepRunning || a.quitRequested {
+					running = false
 				}
 			}
 		}
@@ -225,7 +262,11 @@ func (a *App) renderFrame(screen tcell.Screen) {
 		TopActiveTab:     a.state.TopActiveTab,
 		ResizeMode:       a.state.ResizeMode,
 		StatusNote:       a.state.StatusNote,
-		TerminalOpen:     false,
+		HoverNote:        a.state.Hover.Guide,
+		TerminalOpen:     a.state.TerminalOpen && a.terminalWS != nil && a.terminalWS.HasLeaves(),
+		Terminal:         a.terminalWS,
+		TerminalOpts:     a.buildTerminalRenderOpts(),
+		Overlay:          a.buildOverlayState(),
 		ContainerColumns: a.cfgMgr.VisibleColumns(config.TableContainers),
 		ImageColumns:     a.cfgMgr.VisibleColumns(config.TableImages),
 		BridgeColumns:    a.cfgMgr.VisibleColumns(config.TableBridges),
@@ -259,8 +300,12 @@ func (a *App) renderFrame(screen tcell.Screen) {
 	}
 	a.state.DetailScrollY = res.DetailScrollY
 
-	// 활성 모달 오버레이: 좌측 대시보드 영역(0..TopPanel.W) 경계 엄수
+	// 활성 모달 오버레이: [5] 우클릭/선택 메뉴를 제외한 모든 모달은 좌측 대시보드 영역(0..TopPanel.W) 경계 엄수
 	areaW := res.HitAreas.Layout.TopPanel.W
+	if a.state.Modal.Context != nil && a.state.ContextAllowFullScreen {
+		fullW, _ := screen.Size()
+		areaW = fullW
+	}
 	a.renderActiveModal(screen, areaW)
 
 	screen.Show()
@@ -291,29 +336,41 @@ func (a *App) renderActiveModal(screen tcell.Screen, areaW int) {
 	}
 }
 
-func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) bool {
+func isPureMouseMotion(ev tcell.Event) bool {
+	me, ok := ev.(*tcell.EventMouse)
+	return ok && me.Buttons() == tcell.ButtonNone
+}
+
+func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool, dirty bool) {
 	switch e := ev.(type) {
 	case *tcell.EventResize:
 		screen.Sync()
-		return true
+		return true, true
 	case *tcell.EventKey:
-		if e.Key() == tcell.KeyCtrlC {
-			return false
-		}
 		if a.state.Modal.Active() {
+			if e.Key() == tcell.KeyCtrlC {
+				return false, false
+			}
 			a.handleModalKey(e)
-			return !a.quitRequested
+			return !a.quitRequested, true
 		}
-		return a.handleKey(e)
+		// [5] TERMINAL 포커스 중에는 Ctrl+C도 쉘 SIGINT로 전달
+		if a.isTerminalFocused() {
+			return a.handleTerminalKey(screen, e), true
+		}
+		if e.Key() == tcell.KeyCtrlC {
+			return false, false
+		}
+		return a.handleKey(screen, e), true
 	case *tcell.EventMouse:
 		if a.state.Modal.Active() {
 			a.handleModalMouse(e)
-			return !a.quitRequested
+			return !a.quitRequested, true
 		}
-		a.handleMouse(e)
-		return true
+		changed := a.handleMouseEvent(screen, e)
+		return true, changed
 	default:
-		return true
+		return true, false
 	}
 }
 
@@ -409,6 +466,8 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 		keep, act := m.Context.HandleKey(ev)
 		if !keep {
 			m.CloseAll()
+			a.state.PendingSelection = nil
+			a.state.ContextAllowFullScreen = false
 			if act != nil {
 				act()
 			}
@@ -486,6 +545,8 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 		keep, act := m.Context.HandleClick(x, y)
 		if !keep {
 			m.CloseAll()
+			a.state.PendingSelection = nil
+			a.state.ContextAllowFullScreen = false
 			if act != nil {
 				act()
 			}
@@ -493,7 +554,7 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 	}
 }
 
-func (a *App) handleKey(ev *tcell.EventKey) bool {
+func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 	res := input.TranslateKey(ev)
 	if res.Hint != "" {
 		a.state.SetStatus(res.Hint, 3*time.Second)
@@ -541,8 +602,28 @@ func (a *App) handleKey(ev *tcell.EventKey) bool {
 		a.state.FocusPanel(PanelBridges)
 	case input.ActionFocusPanel4:
 		a.state.FocusPanel(PanelDetail)
-	case input.ActionFocusPanel5, input.ActionToggleTerminal:
-		a.state.SetStatus("[5] 내부 터미널은 Phase 4(internal/terminal)에서 구현 예정입니다.", 3*time.Second)
+	case input.ActionFocusPanel5:
+		if a.isTerminalVisible() {
+			a.state.FocusPanel(PanelTerminal)
+		} else {
+			a.toggleTerminalPane()
+		}
+	case input.ActionToggleTerminal:
+		a.toggleTerminalPane()
+	case input.ActionSplitTermH:
+		a.splitTerminal(terminal.OrientationH)
+	case input.ActionSplitTermV:
+		a.splitTerminal(terminal.OrientationV)
+	case input.ActionCycleTerm:
+		a.cycleTerminalFocus()
+	case input.ActionTermNavUp:
+		a.moveTerminalFocus("up")
+	case input.ActionTermNavDown:
+		a.moveTerminalFocus("down")
+	case input.ActionTermNavLeft:
+		a.moveTerminalFocus("left")
+	case input.ActionTermNavRight:
+		a.moveTerminalFocus("right")
 	case input.ActionMoveUp:
 		a.moveSelection(-1)
 	case input.ActionMoveDown:
@@ -606,6 +687,7 @@ func (a *App) handleKey(ev *tcell.EventKey) bool {
 			a.state.SetStatus(fmt.Sprintf("[2] IMAGES 보기 전환: %s 모드", mode), 2*time.Second)
 		}
 	case input.ActionRefresh:
+		screen.Sync()
 		a.store.TriggerRefresh()
 		a.state.SetStatus("Docker 상태를 즉시 새로고침합니다.", 2*time.Second)
 	case input.ActionInspect:
@@ -662,30 +744,8 @@ func (a *App) handleKey(ev *tcell.EventKey) bool {
 	return true
 }
 
-func (a *App) handleMouse(ev *tcell.EventMouse) {
-	x, y := ev.Position()
-	btn := ev.Buttons()
+func (a *App) handleNormalLeftClick(x, y int) {
 	hits := a.state.LastHits
-
-	if btn&tcell.WheelUp != 0 {
-		a.handleWheel(x, y, -a.cfgMgr.General().MouseScrollLines)
-		return
-	}
-	if btn&tcell.WheelDown != 0 {
-		a.handleWheel(x, y, a.cfgMgr.General().MouseScrollLines)
-		return
-	}
-
-	// 마우스 우클릭: 대상 패널 선택 후 플로팅 컨텍스트 메뉴 오픈
-	if btn&tcell.ButtonSecondary != 0 {
-		a.selectPanelAndRowAt(x, y)
-		a.openContextMenu(x, y)
-		return
-	}
-
-	if btn&tcell.Button1 == 0 {
-		return
-	}
 
 	// 헤더 타이틀 / Issues 클릭
 	if y == hits.Layout.Header.Y {
@@ -734,6 +794,15 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 				return
 			}
 		}
+	}
+
+	// 우측 [5] TERMINAL 클릭 -> 해당 리프 포커스 전환
+	if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
+		a.state.FocusPanel(PanelTerminal)
+		if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+			a.terminalWS.SetActive(leaf.PaneID)
+		}
+		return
 	}
 
 	a.selectPanelAndRowAt(x, y)
@@ -786,6 +855,10 @@ func (a *App) handleWheel(x, y, delta int) {
 		a.state.DetailScrollY += delta
 		if a.state.DetailScrollY < 0 {
 			a.state.DetailScrollY = 0
+		}
+	case hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen:
+		if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+			leaf.Pane.Emulator().ScrollView(delta)
 		}
 	}
 }
