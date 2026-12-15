@@ -11,7 +11,9 @@
 package docker
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -509,5 +511,61 @@ func TestClientDecodeAPIErrorAndLogStream(t *testing.T) {
 	closeErr := rc.Close()
 	if readErr != nil || closeErr != nil || !strings.Contains(string(body), "hello log line") {
 		t.Fatalf("logs body=%q readErr=%v closeErr=%v", string(body), readErr, closeErr)
+	}
+}
+
+func TestImagePullValidationDeleteAndDemuxLogReader(t *testing.T) {
+	t.Parallel()
+
+	full, repo, tag, err := ValidateImagePullRef("sudo docker image pull ghcr.io/org/app:1.2.3")
+	if err != nil || full != "ghcr.io/org/app:1.2.3" || repo != "ghcr.io/org/app" || tag != "1.2.3" {
+		t.Fatalf("ValidateImagePullRef(prefix) = (%q, %q, %q, %v)", full, repo, tag, err)
+	}
+	full, repo, tag, err = ValidateImagePullRef("nginx")
+	if err != nil || full != "nginx:latest" || repo != "nginx" || tag != "latest" {
+		t.Fatalf("ValidateImagePullRef(default tag) = (%q, %q, %q, %v)", full, repo, tag, err)
+	}
+	if _, _, _, err := ValidateImagePullRef("nginx:sha256:abcdef"); !errors.Is(err, ErrInvalidImageRef) {
+		t.Errorf("bad :sha256: ref expected ErrInvalidImageRef, got %v", err)
+	}
+	if !IsSuspiciousSHA256Tag("sha256-0123456789abcdef0123") {
+		t.Errorf("IsSuspiciousSHA256Tag should detect cosign/OCI metadata tag")
+	}
+
+	existing := []ImageRecord{
+		{IDShort: "aaa111", Repository: "nginx", Tag: "latest", Extra: "U"},
+		{IDShort: "bbb222", Repository: "alpine", Tag: "3.20", Extra: ""},
+	}
+	if dup := FindExistingImage(existing, "docker.io/library/nginx", "latest"); dup == nil || dup.IDShort != "aaa111" {
+		t.Errorf("FindExistingImage(docker hub prefix) = %+v", dup)
+	}
+	if _, err := BuildImageDeleteArgs(existing[0]); !errors.Is(err, ErrImageInUse) {
+		t.Errorf("deleting in-use image expected ErrImageInUse, got %v", err)
+	}
+	delArgs, err := BuildImageDeleteArgs(existing[1])
+	if err != nil || strings.Join(delArgs, " ") != "docker image rm alpine:3.20" {
+		t.Errorf("BuildImageDeleteArgs = (%v, %v)", delArgs, err)
+	}
+
+	// Docker 8-byte 멀티플렉스 로그 프레임 디멀티플렉싱 검증
+	var muxBuf bytes.Buffer
+	msg1 := []byte("stdout line 1\n")
+	msg2 := []byte("stderr line 2\n")
+	var h1, h2 [8]byte
+	h1[0] = 1
+	binary.BigEndian.PutUint32(h1[4:8], uint32(len(msg1)))
+	h2[0] = 2
+	binary.BigEndian.PutUint32(h2[4:8], uint32(len(msg2)))
+	muxBuf.Write(h1[:])
+	muxBuf.Write(msg1)
+	muxBuf.Write(h2[:])
+	muxBuf.Write(msg2)
+
+	var lines []string
+	if err := DemuxLogReader(&muxBuf, func(line string) { lines = append(lines, line) }); err != nil {
+		t.Fatalf("DemuxLogReader(mux) error: %v", err)
+	}
+	if len(lines) != 2 || lines[0] != "stdout line 1" || lines[1] != "stderr line 2" {
+		t.Fatalf("demuxed lines = %v", lines)
 	}
 }
