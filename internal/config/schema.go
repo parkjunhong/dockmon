@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.2"
+const FileVersion = "2026.12.15.3"
 
 // ErrInvalidConfigFormat은 설정 파일의 최상위 JSON 구조가 객체가 아닐 때 반환됩니다.
 var ErrInvalidConfigFormat = errors.New("설정 파일 최상위 구조는 JSON 객체여야 합니다")
@@ -242,6 +242,16 @@ func ResolveDefaultConfigPath() string {
 		return filepath.Join(".config", AppName, "config.json")
 	}
 	return filepath.Join(home, ".config", AppName, "config.json")
+}
+
+// ResolveRegistryPath는 지정한 configPath와 동일한 디렉토리의 containers.json 영속 레지스트리 경로를 반환합니다.
+// configPath가 비어 있으면 ResolveDefaultConfigPath의 부모 디렉토리를 사용합니다.
+func ResolveRegistryPath(configPath string) string {
+	resolved := ExpandPath(configPath)
+	if resolved == "" {
+		resolved = ResolveDefaultConfigPath()
+	}
+	return filepath.Join(filepath.Dir(resolved), "containers.json")
 }
 
 // ResolveClipboardBridgeSocketPath는 XDG_CACHE_HOME 또는 홈 디렉토리 기준의 기본 클립보드 브릿지 소켓 경로를 반환합니다.

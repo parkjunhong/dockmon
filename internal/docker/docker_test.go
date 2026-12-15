@@ -1,0 +1,513 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : Docker Engine API, systemd 색인, 레지스트리, 제어 명령 및 DataStore 단위 테스트
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/parkjunhong/dockmon/internal/network"
+)
+
+func newMockDockerServer(t *testing.T, eventCh <-chan string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.45")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte("OK")); err != nil {
+			t.Errorf("write ping response: %v", err)
+		}
+	})
+
+	handleInfo := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.45")
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(DaemonInfo{
+			ServerVersion:   "29.10.1",
+			SecurityOptions: []string{"name=apparmor", "name=seccomp"},
+		}); err != nil {
+			t.Errorf("encode info: %v", err)
+		}
+	}
+	mux.HandleFunc("/info", handleInfo)
+	mux.HandleFunc("/v1.45/info", handleInfo)
+
+	var containerCalls atomic.Int32
+	handleContainers := func(w http.ResponseWriter, _ *http.Request) {
+		callNum := containerCalls.Add(1)
+		status := "Up 2 hours"
+		if callNum >= 2 {
+			status = "Up 2 hours (updated)"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		resp := []APIContainer{
+			{
+				ID:      "abcdef1234567890abcdef1234567890",
+				Names:   []string{"/web-app"},
+				Image:   "nginx:1.27@sha256:deadbeef",
+				ImageID: "sha256:1111222233334444",
+				Command: "nginx -g 'daemon off;'",
+				Created: time.Now().Add(-2 * time.Hour).Unix(),
+				Ports: []APIPort{
+					{IP: "0.0.0.0", PublicPort: 8080, PrivatePort: 80, Type: "tcp"},
+				},
+				Labels: map[string]string{
+					"com.docker.compose.project":             "demo",
+					"com.docker.compose.service":             "web",
+					"com.docker.compose.project.working_dir": "/opt/demo",
+				},
+				State:  "running",
+				Status: status,
+				Mounts: []APIMount{
+					{Type: "bind", Source: "/opt/demo/html", Destination: "/usr/share/nginx/html"},
+				},
+			},
+		}
+		resp[0].NetworkSettings.Networks = map[string]struct {
+			NetworkID string `json:"NetworkID"`
+			IPAddress string `json:"IPAddress"`
+		}{
+			"app-net": {NetworkID: "net111122223333", IPAddress: "172.30.0.2"},
+		}
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Errorf("encode containers: %v", err)
+		}
+	}
+	mux.HandleFunc("/containers/json", handleContainers)
+	mux.HandleFunc("/v1.45/containers/json", handleContainers)
+
+	handleImages := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := []APIImage{
+			{
+				ID:          "sha256:111122223333444455556666",
+				RepoTags:    []string{"nginx:1.27"},
+				RepoDigests: []string{"nginx@sha256:deadbeef"},
+				Created:     time.Now().Add(-72 * time.Hour).Unix(),
+				Size:        185000000,
+				Containers:  -1,
+			},
+			{
+				ID:         "sha256:999988887777666655554444",
+				RepoTags:   []string{"alpine:3.20"},
+				Created:    time.Now().Add(-24 * time.Hour).Unix(),
+				Size:       7800000,
+				Containers: 0,
+			},
+		}
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Errorf("encode images: %v", err)
+		}
+	}
+	mux.HandleFunc("/images/json", handleImages)
+	mux.HandleFunc("/v1.45/images/json", handleImages)
+
+	netObj := APINetwork{
+		Name:   "app-net",
+		ID:     "net11112222333344445555",
+		Scope:  "local",
+		Driver: "bridge",
+		Options: map[string]string{
+			"com.docker.network.bridge.name": "br-app0",
+		},
+		Containers: map[string]APINetworkEndpoint{
+			"abcdef1234567890": {
+				Name:        "web-app",
+				IPv4Address: "172.30.0.2/24",
+				MacAddress:  "02:42:ac:1e:00:02",
+			},
+		},
+	}
+	netObj.IPAM.Config = []struct {
+		Subnet  string `json:"Subnet"`
+		Gateway string `json:"Gateway"`
+	}{
+		{Subnet: "172.30.0.0/24", Gateway: "172.30.0.1"},
+	}
+
+	handleNetworks := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/networks" || r.URL.Path == "/v1.45/networks" {
+			summary := netObj
+			summary.Containers = nil
+			if err := json.NewEncoder(w).Encode([]APINetwork{summary}); err != nil {
+				t.Errorf("encode networks summary: %v", err)
+			}
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/create") && r.Method == http.MethodPost {
+			if err := json.NewEncoder(w).Encode(map[string]string{"Id": "new-net-123456"}); err != nil {
+				t.Errorf("encode create network: %v", err)
+			}
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/connect") || strings.HasSuffix(r.URL.Path, "/disconnect") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(netObj); err != nil {
+			t.Errorf("encode network detail: %v", err)
+		}
+	}
+	mux.HandleFunc("/networks", handleNetworks)
+	mux.HandleFunc("/networks/", handleNetworks)
+	mux.HandleFunc("/v1.45/networks", handleNetworks)
+	mux.HandleFunc("/v1.45/networks/", handleNetworks)
+
+	handleEvents := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		flusher, ok := w.(http.Flusher)
+		w.WriteHeader(http.StatusOK)
+		if ok {
+			flusher.Flush()
+		}
+		if eventCh == nil {
+			<-r.Context().Done()
+			return
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case evLine, open := <-eventCh:
+				if !open {
+					return
+				}
+				if _, err := fmt.Fprintln(w, evLine); err != nil {
+					return
+				}
+				if ok {
+					flusher.Flush()
+				}
+			}
+		}
+	}
+	mux.HandleFunc("/events", handleEvents)
+	mux.HandleFunc("/v1.45/events", handleEvents)
+
+	return httptest.NewServer(mux)
+}
+
+func TestClientCollectorAndDataStoreEvents(t *testing.T) {
+	t.Parallel()
+
+	evCh := make(chan string, 4)
+	srv := newMockDockerServer(t, evCh)
+	defer srv.Close()
+
+	client := NewClientWithHTTP(srv.URL, srv.Client())
+	ctx := context.Background()
+
+	apiVer, err := client.Ping(ctx)
+	if err != nil || apiVer != "1.45" {
+		t.Fatalf("Ping() = (%q, %v), want ('1.45', nil)", apiVer, err)
+	}
+
+	netID, err := client.CreateBridgeNetwork(ctx, "test-br", "br-test", "172.31.1.0/24", "172.31.1.1")
+	if err != nil || netID != "new-net-123456" {
+		t.Fatalf("CreateBridgeNetwork() = (%q, %v)", netID, err)
+	}
+	if err := client.ConnectNetwork(ctx, netID, "abcdef123456", []string{"web"}, "172.31.1.10"); err != nil {
+		t.Fatalf("ConnectNetwork() error: %v", err)
+	}
+	if err := client.DisconnectNetwork(ctx, netID, "abcdef123456", false); err != nil {
+		t.Fatalf("DisconnectNetwork() error: %v", err)
+	}
+	if err := client.RemoveNetwork(ctx, netID); err != nil {
+		t.Fatalf("RemoveNetwork() error: %v", err)
+	}
+
+	regPath := filepath.Join(t.TempDir(), "containers.json")
+	reg := NewContainerRegistry(regPath, time.Minute)
+	sysIdx := NewSystemdUnitIndex(time.Minute, time.Second, []ScanTarget{}, nil)
+	tm := network.NewTrafficMonitor(false, 0)
+
+	collector, err := NewCollector(ctx, CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		Registry:          reg,
+		SystemdIndex:      sysIdx,
+		TrafficMonitor:    tm,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector() error: %v", err)
+	}
+
+	snap := collector.CollectOnce(ctx)
+	if !snap.DockerOK || snap.Error != "" {
+		t.Fatalf("CollectOnce() failed: docker_ok=%v err=%q", snap.DockerOK, snap.Error)
+	}
+	if len(snap.Containers) != 1 || snap.Containers[0].Names != "web-app" || snap.Containers[0].Launch.Mode != "compose" {
+		t.Fatalf("containers unexpected: %+v", snap.Containers)
+	}
+	if snap.Containers[0].GetField("IMAGE") != "nginx:1.27" {
+		t.Errorf("IMAGE field = %q, want nginx:1.27", snap.Containers[0].GetField("IMAGE"))
+	}
+	if len(snap.Images) != 2 || snap.Images[0].Extra != "U" || snap.Images[1].Extra != "" {
+		t.Fatalf("images in-use flags unexpected: %+v", snap.Images)
+	}
+	if len(snap.Networks) != 1 || len(snap.Networks[0].Containers) != 1 || snap.Networks[0].BridgeDev != "br-app0" {
+		t.Fatalf("networks unexpected: %+v", snap.Networks)
+	}
+
+	// DataStore 실시간 이벤트 수신 및 무누수 종료 검증
+	store := NewDataStore(collector, 30.0)
+	subCh, unsub := store.Subscribe()
+	defer unsub()
+
+	store.Start(ctx)
+	defer store.Stop()
+
+	select {
+	case <-subCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial snapshot")
+	}
+
+	evCh <- `{"Type":"container","Action":"start","time":1700000000,"Actor":{"ID":"abcdef123456"}}`
+	select {
+	case <-subCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for event-driven snapshot refresh")
+	}
+	if got := store.Snapshot().Containers[0].Status; !strings.Contains(got, "updated") {
+		t.Errorf("event-driven snapshot status = %q, want updated", got)
+	}
+	store.Stop()
+}
+
+func TestSystemdUnitIndexDropInWrapperAndActiveCheck(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	unitDir := filepath.Join(tmpDir, "systemd")
+	dropinDir := filepath.Join(unitDir, "demo-stack.service.d")
+	appDir := filepath.Join(tmpDir, "opt", "demo-stack")
+	for _, d := range []string{unitDir, dropinDir, appDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	wrapperPath := filepath.Join(appDir, "start.sh")
+	if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\ndocker compose up -d\n"), 0o755); err != nil {
+		t.Fatalf("write wrapper: %v", err)
+	}
+	unitContent := fmt.Sprintf("[Service]\nExecStart=%s\n", wrapperPath)
+	if err := os.WriteFile(filepath.Join(unitDir, "demo-stack.service"), []byte(unitContent), 0o644); err != nil {
+		t.Fatalf("write unit: %v", err)
+	}
+	dropinContent := fmt.Sprintf("[Service]\nWorkingDirectory=%s\n", appDir)
+	if err := os.WriteFile(filepath.Join(dropinDir, "override.conf"), []byte(dropinContent), 0o644); err != nil {
+		t.Fatalf("write dropin: %v", err)
+	}
+
+	var activeState atomic.Bool
+	activeState.Store(true)
+	probe := func(_ context.Context, scope string) (map[string]struct{}, bool) {
+		if scope != "system" {
+			return map[string]struct{}{}, true
+		}
+		if activeState.Load() {
+			return map[string]struct{}{"demo-stack.service": {}}, true
+		}
+		return map[string]struct{}{}, true
+	}
+
+	idx := NewSystemdUnitIndex(time.Minute, time.Minute, []ScanTarget{{Dir: unitDir, Scope: "system"}}, probe)
+	running := true
+	labels := map[string]string{
+		"com.docker.compose.project":             "demo",
+		"com.docker.compose.service":             "web",
+		"com.docker.compose.project.working_dir": appDir,
+	}
+
+	// systemd 유닛이 active일 때는 systemd로 판별
+	info := DetectContainerLaunchInfo(context.Background(), "demo-web", labels, idx, false, &running, "")
+	if info.Mode != "systemd" || info.SystemdUnit != "demo-stack.service" {
+		t.Fatalf("active systemd launch = %+v, want systemd/demo-stack.service", info)
+	}
+
+	// 외부에서 수동 docker compose up -d로 전환(systemd inactive) 시 compose로 자동 전환
+	activeState.Store(false)
+	idx.InvalidateActiveCache()
+	info2 := DetectContainerLaunchInfo(context.Background(), "demo-web", labels, idx, false, &running, "")
+	if info2.Mode != "compose" {
+		t.Fatalf("inactive systemd running container launch = %+v, want compose", info2)
+	}
+}
+
+func TestContainerRegistryPersistenceVirtualDownAndReconcile(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	composeFile := filepath.Join(tmpDir, "compose.yaml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	regPath := filepath.Join(tmpDir, "containers.json")
+	reg := NewContainerRegistry(regPath, time.Hour)
+
+	live := []ContainerRecord{
+		{
+			IDShort: "111122223333",
+			IDFull:  "1111222233334444",
+			Names:   "demo-web",
+			Image:   "nginx:latest",
+			State:   "running",
+			Status:  "Up 10m",
+			Launch: LaunchInfo{
+				Mode:           "compose",
+				ComposeProject: "demo",
+				ComposeService: "web",
+				ComposeWorkdir: tmpDir,
+				ComposeFiles:   []string{composeFile},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	merged := reg.SyncAndMerge(ctx, live, true)
+	if len(merged) != 1 || merged[0].RegistryKey == "" {
+		t.Fatalf("first SyncAndMerge unexpected: %+v", merged)
+	}
+	if reg.LastLaunchMode("demo-web") != "compose" {
+		t.Errorf("LastLaunchMode = %q, want compose", reg.LastLaunchMode("demo-web"))
+	}
+
+	// 컨테이너가 docker compose down으로 사라지면 가상 down 항목으로 유지
+	downMerged := reg.SyncAndMerge(ctx, nil, true)
+	if len(downMerged) != 1 || !downMerged[0].IsVirtualDown || downMerged[0].State != "down" {
+		t.Fatalf("virtual down merge unexpected: %+v", downMerged)
+	}
+
+	// compose 파일이 삭제되면 Reconcile로 소멸 항목 자동 정리
+	if err := os.Remove(composeFile); err != nil {
+		t.Fatalf("remove compose file: %v", err)
+	}
+	if removed := reg.Reconcile(ctx, true); removed != 1 {
+		t.Fatalf("Reconcile() removed = %d, want 1", removed)
+	}
+	if after := reg.SyncAndMerge(ctx, nil, true); len(after) != 0 {
+		t.Fatalf("after reconcile expected 0 items, got %d", len(after))
+	}
+}
+
+func TestBuildContainerActionCommand(t *testing.T) {
+	t.Parallel()
+
+	composeDown := ContainerRecord{
+		Names:         "api",
+		IsVirtualDown: true,
+		State:         "down",
+		Launch: LaunchInfo{
+			Mode:           "compose",
+			ComposeProject: "proj",
+			ComposeService: "api",
+			ComposeFiles:   []string{"/opt/proj/compose.yaml"},
+		},
+	}
+	spec, err := BuildContainerActionCommand(composeDown, "start")
+	if err != nil {
+		t.Fatalf("compose down start error: %v", err)
+	}
+	if got := strings.Join(spec.Args, " "); !strings.Contains(got, "docker compose -f /opt/proj/compose.yaml -p proj up -d -- api") {
+		t.Errorf("compose up -d args = %q", got)
+	}
+
+	if _, err := BuildContainerActionCommand(composeDown, "restart"); !errors.Is(err, ErrUnsupportedAction) {
+		t.Errorf("restart on virtual down expected ErrUnsupportedAction, got %v", err)
+	}
+
+	systemdUser := ContainerRecord{
+		Names: "svc",
+		State: "running",
+		Launch: LaunchInfo{
+			Mode:         "systemd",
+			SystemdUnit:  "my-app.service",
+			SystemdScope: "user",
+		},
+	}
+	stopSpec, err := BuildContainerActionCommand(systemdUser, "stop")
+	if err != nil {
+		t.Fatalf("systemd user stop error: %v", err)
+	}
+	if stopSpec.NeedsSudo || strings.Join(stopSpec.Args, " ") != "systemctl --user stop -- my-app.service" {
+		t.Errorf("systemd user stop spec unexpected: %+v", stopSpec)
+	}
+	if _, err := BuildContainerActionCommand(systemdUser, "down"); !errors.Is(err, ErrUnsupportedAction) {
+		t.Errorf("down on systemd expected ErrUnsupportedAction, got %v", err)
+	}
+
+	// 옵션 주입 방어 검증
+	malicious := ContainerRecord{
+		Names: "--privileged",
+		State: "exited",
+		Launch: LaunchInfo{
+			Mode: "docker",
+		},
+	}
+	if _, err := BuildContainerActionCommand(malicious, "start"); !errors.Is(err, ErrUnsupportedAction) {
+		t.Errorf("option injection should fail with ErrUnsupportedAction, got %v", err)
+	}
+}
+
+func TestClientDecodeAPIErrorAndLogStream(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/logs") {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte("hello log line\n")); err != nil {
+				t.Errorf("write logs: %v", err)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		if _, err := w.Write([]byte(`{"message":"No such container: missing"}`)); err != nil {
+			t.Errorf("write error json: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClientWithHTTP(srv.URL, srv.Client())
+	if _, err := client.InspectContainer(context.Background(), "missing"); !errors.Is(err, ErrAPIError) {
+		t.Fatalf("InspectContainer missing err = %v, want ErrAPIError", err)
+	}
+
+	rc, err := client.StreamContainerLogs(context.Background(), "abc", "50", false)
+	if err != nil {
+		t.Fatalf("StreamContainerLogs() error: %v", err)
+	}
+	body, readErr := io.ReadAll(rc)
+	closeErr := rc.Close()
+	if readErr != nil || closeErr != nil || !strings.Contains(string(body), "hello log line") {
+		t.Fatalf("logs body=%q readErr=%v closeErr=%v", string(body), readErr, closeErr)
+	}
+}
