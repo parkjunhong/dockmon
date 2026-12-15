@@ -47,8 +47,8 @@
 - [x] `DA2` (`ESC[>c`) 파서 (`term_type` `61`/`65` + `< 7800`) + `CopyBufferView`(`F9`)
 
 ## Phase 6: 품질 검증 · 크로스 빌드 · 릴리스 · `sciectl` 연계
-- [ ] 전체 테스트 스위트 `go test -race -cover ./...` 통과
-- [ ] 크로스 컴파일 검증 (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `CGO_ENABLED=0`)
-- [ ] 실서버 통합 테스트 (Ubuntu 24.04 GNOME Terminal/Terminator, Rocky Linux 9/10, 다중 SSH 탭 1~6 시나리오, `vim` 편집)
-- [ ] `completions/dockmon.completion`, `man/man1/dockmon.1`, `man/man5/dockmon.conf.5`, `scripts/host-clipboard-setup.sh` 정비
-- [ ] `.github/workflows/ci.yml` 및 `release.yml` 구축 → `v2.0.0` 정식 릴리스 및 `sciectl` 연계
+- [x] 전체 테스트 스위트 `go test -race -cover ./...` 통과 (9개 패키지)
+- [x] 크로스 컴파일 검증 (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `CGO_ENABLED=0`, `verify-static`)
+- [ ] 실서버 통합 테스트 (Ubuntu 24.04 GNOME Terminal/Terminator, Rocky Linux 9/10, 다중 SSH 탭 1~6 시나리오, `vim` 편집 — 현장 수동 확인 대상)
+- [x] `completions/dockmon.completion`, `man/man1/dockmon.1`, `man/man5/dockmon.conf.5`, `scripts/host-clipboard-setup.sh`, `scripts/install-dockmon.sh` 정비
+- [x] `.github/workflows/ci.yml` 및 `release.yml` 구축 완료 *(정식 `v2.0.0` 태그 발행은 최종 확인 후 수행)*

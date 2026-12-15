@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.7"
+const FileVersion = "2026.12.15.8"
 
 type exitError struct {
 	code int
