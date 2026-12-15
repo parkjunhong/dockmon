@@ -1,6 +1,6 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : dockmon TUI 메인 이벤트 루프, Dirty-flag 렌더링 및 입력 디스패처
+// @title : dockmon TUI 메인 이벤트 루프, 모달 라우팅 및 Dirty-flag 렌더러
 // @license : Apache License 2.0
 // @since : 2026-12-15
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
@@ -38,8 +38,8 @@ type Options struct {
 	Screen        tcell.Screen
 }
 
-// App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드 및 사용자 입력 처리를 조율합니다.
-// Run은 단일 이벤트 루프 고루틴에서 화면과 상태를 제어하며 context 취소 시 안전하게 종료합니다.
+// App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드, 10종 모달 및
+// 비동기 Docker 제어 액션을 조율합니다.
 type App struct {
 	store        *docker.DataStore
 	cfgMgr       *config.Manager
@@ -48,6 +48,12 @@ type App struct {
 	customScreen tcell.Screen
 	renderer     *ui.Renderer
 	state        *State
+
+	runCtx        context.Context
+	bgWg          sync.WaitGroup
+	notifyCh      chan struct{}
+	actionCh      chan actionResultMsg
+	quitRequested bool
 
 	containers []docker.ContainerRecord
 	imageRows  []ui.ImageDisplayRow
@@ -68,20 +74,28 @@ func NewApp(opts Options) (*App, error) {
 		customScreen: opts.Screen,
 		renderer:     ui.NewRenderer(gen.Theme),
 		state:        NewState(),
+		notifyCh:     make(chan struct{}, 1),
+		actionCh:     make(chan actionResultMsg, 16),
 	}, nil
 }
 
-// Run은 tcell 화면과 DataStore를 초기화하고 ctx 취소 또는 종료 키 입력까지 메인 이벤트 루프를 실행합니다.
-func (a *App) Run(ctx context.Context) error {
+// Run은 tcell 화면과 DataStore를 초기화하고 ctx 취소 또는 종료 확정까지 메인 이벤트 루프를 실행합니다.
+func (a *App) Run(parentCtx context.Context) error {
+	ctx, cancel := context.WithCancel(parentCtx)
+	a.runCtx = ctx
+	a.quitRequested = false
+
 	screen := a.customScreen
 	if screen == nil {
 		var err error
 		screen, err = tcell.NewScreen()
 		if err != nil {
+			cancel()
 			return fmt.Errorf("터미널 화면 생성 실패: %w", err)
 		}
 	}
 	if err := screen.Init(); err != nil {
+		cancel()
 		return fmt.Errorf("터미널 화면 초기화 실패: %w", err)
 	}
 
@@ -110,11 +124,14 @@ func (a *App) Run(ctx context.Context) error {
 	}()
 
 	defer func() {
+		a.state.Modal.CloseAll()
+		cancel()
 		unsub()
 		a.store.Stop()
-		// PollEvent 고루틴을 안전하게 깨우기 위해 Fini를 먼저 호출한 뒤 Wait합니다.
+		// PollEvent 고루틴을 깨우기 위해 Fini 먼저 호출 후 모든 고루틴 종료 대기
 		screen.Fini()
 		pollWg.Wait()
+		a.bgWg.Wait()
 	}()
 
 	housekeeping := time.NewTicker(500 * time.Millisecond)
@@ -123,7 +140,7 @@ func (a *App) Run(ctx context.Context) error {
 	dirty := true
 	running := true
 
-	for running {
+	for running && !a.quitRequested {
 		if dirty {
 			a.renderFrame(screen)
 			dirty = false
@@ -134,28 +151,36 @@ func (a *App) Run(ctx context.Context) error {
 			running = false
 		case <-subCh:
 			dirty = true
+		case <-a.notifyCh:
+			dirty = true
+		case msg := <-a.actionCh:
+			a.state.SetStatus(msg.status, 4*time.Second)
+			if msg.triggerRefresh {
+				a.store.TriggerRefresh()
+			}
+			dirty = true
 		case <-housekeeping.C:
 			if reloaded, err := a.cfgMgr.ReloadIfChanged(); err == nil && reloaded {
 				gen := a.cfgMgr.General()
 				a.renderer.SetTheme(gen.Theme)
 				a.store.SetInterval(gen.RefreshIntervalSec)
+				a.store.Collector().SetFilters(gen.ShowAllContainers, gen.ShowAllImages)
 				dirty = true
 			}
 			if a.state.ClearExpiredStatus(time.Now()) {
 				dirty = true
 			}
 		case ev := <-evCh:
-			if !a.handleEvent(screen, ev) {
+			if !a.handleEvent(screen, ev) || a.quitRequested {
 				running = false
 				break
 			}
 			dirty = true
 
-			// 연속 입력/리사이즈 이벤트 병합(Coalescing)으로 프레임 낭비 방지
-			for drained := 0; drained < 32 && running; drained++ {
+			for drained := 0; drained < 32 && running && !a.quitRequested; drained++ {
 				select {
 				case nextEv := <-evCh:
-					if !a.handleEvent(screen, nextEv) {
+					if !a.handleEvent(screen, nextEv) || a.quitRequested {
 						running = false
 					}
 				default:
@@ -234,7 +259,36 @@ func (a *App) renderFrame(screen tcell.Screen) {
 	}
 	a.state.DetailScrollY = res.DetailScrollY
 
+	// 활성 모달 오버레이: 좌측 대시보드 영역(0..TopPanel.W) 경계 엄수
+	areaW := res.HitAreas.Layout.TopPanel.W
+	a.renderActiveModal(screen, areaW)
+
 	screen.Show()
+}
+
+func (a *App) renderActiveModal(screen tcell.Screen, areaW int) {
+	th := a.renderer.Theme()
+	m := &a.state.Modal
+	switch {
+	case m.Stream != nil:
+		m.Stream.Render(screen, th, areaW)
+	case m.Inspect != nil:
+		m.Inspect.Render(screen, th, areaW)
+	case m.Confirm != nil:
+		m.Confirm.Render(screen, th, areaW)
+	case m.Sudo != nil:
+		m.Sudo.Render(screen, th, areaW)
+	case m.Columns != nil:
+		m.Columns.Render(screen, th, areaW)
+	case m.Settings != nil:
+		m.Settings.Render(screen, th, areaW)
+	case m.Bridge != nil:
+		m.Bridge.Render(screen, th, areaW)
+	case m.Pull != nil:
+		m.Pull.Render(screen, th, areaW)
+	case m.Context != nil:
+		m.Context.Render(screen, th, areaW)
+	}
 }
 
 func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) bool {
@@ -243,12 +297,199 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) bool {
 		screen.Sync()
 		return true
 	case *tcell.EventKey:
+		if e.Key() == tcell.KeyCtrlC {
+			return false
+		}
+		if a.state.Modal.Active() {
+			a.handleModalKey(e)
+			return !a.quitRequested
+		}
 		return a.handleKey(e)
 	case *tcell.EventMouse:
+		if a.state.Modal.Active() {
+			a.handleModalMouse(e)
+			return !a.quitRequested
+		}
 		a.handleMouse(e)
 		return true
 	default:
 		return true
+	}
+}
+
+func (a *App) handleModalKey(ev *tcell.EventKey) {
+	m := &a.state.Modal
+	switch {
+	case m.Stream != nil:
+		keep, wantCopy := m.Stream.HandleKey(ev)
+		if wantCopy {
+			a.state.SetStatus("클립보드 복사(SSH 브릿지/OSC52)는 Phase 5에서 연동 예정입니다.", 3*time.Second)
+		}
+		if !keep {
+			m.CloseAll()
+		}
+	case m.Inspect != nil:
+		keep, wantCopy := m.Inspect.HandleKey(ev)
+		if wantCopy {
+			a.state.SetStatus("클립보드 복사(SSH 브릿지/OSC52)는 Phase 5에서 연동 예정입니다.", 3*time.Second)
+		}
+		if !keep {
+			m.CloseAll()
+		}
+	case m.Confirm != nil:
+		cb := m.Confirm.OnConfirm
+		keep, confirmed := m.Confirm.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if confirmed && cb != nil {
+				cb()
+			}
+		}
+	case m.Sudo != nil:
+		cb := m.Sudo.OnSubmit
+		keep, pw := m.Sudo.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if len(pw) > 0 && cb != nil {
+				cb(pw)
+			}
+		}
+	case m.Columns != nil:
+		tblName := m.Columns.TableName
+		keep, saved := m.Columns.HandleKey(ev, config.DefaultColumns(tblName))
+		if !keep {
+			cols := m.Columns.Columns
+			m.CloseAll()
+			if saved {
+				a.cfgMgr.SetColumns(tblName, cols)
+				if err := a.cfgMgr.Save(); err != nil {
+					a.state.SetStatus(fmt.Sprintf("컬럼 설정 저장 실패: %v", err), 4*time.Second)
+				} else {
+					a.state.SetStatus(fmt.Sprintf("%s 컬럼 구성을 저장했습니다.", tblName), 2*time.Second)
+				}
+			}
+		}
+	case m.Settings != nil:
+		keep, saved := m.Settings.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if saved != nil {
+				a.cfgMgr.SetGeneral(*saved)
+				applied := a.cfgMgr.General()
+				a.renderer.SetTheme(applied.Theme)
+				a.store.SetInterval(applied.RefreshIntervalSec)
+				a.store.Collector().SetFilters(applied.ShowAllContainers, applied.ShowAllImages)
+				if err := a.cfgMgr.Save(); err != nil {
+					a.state.SetStatus(fmt.Sprintf("설정 저장 실패: %v", err), 4*time.Second)
+				} else {
+					a.state.SetStatus(fmt.Sprintf("일반 설정을 저장했습니다 (테마: %s).", applied.Theme), 3*time.Second)
+				}
+				a.store.TriggerRefresh()
+			}
+		}
+	case m.Bridge != nil:
+		isEdit := m.Bridge.IsEdit
+		excludeID := m.Bridge.ExcludeNetID
+		keep, form := m.Bridge.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if form != nil {
+				a.handleBridgeFormSubmitted(isEdit, excludeID, *form)
+			}
+		}
+	case m.Pull != nil:
+		keep, res := m.Pull.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if res != nil {
+				a.handleImagePullSubmitted(*res)
+			}
+		}
+	case m.Context != nil:
+		keep, act := m.Context.HandleKey(ev)
+		if !keep {
+			m.CloseAll()
+			if act != nil {
+				act()
+			}
+		}
+	}
+}
+
+func (a *App) handleModalMouse(ev *tcell.EventMouse) {
+	x, y := ev.Position()
+	btn := ev.Buttons()
+	scrollStep := a.cfgMgr.General().MouseScrollLines
+	m := &a.state.Modal
+
+	if btn&tcell.WheelUp != 0 {
+		switch {
+		case m.Stream != nil:
+			m.Stream.HandleWheel(-scrollStep)
+		case m.Inspect != nil:
+			m.Inspect.HandleWheel(-scrollStep)
+		case m.Columns != nil:
+			m.Columns.HandleWheel(x, -1)
+		case m.Settings != nil:
+			m.Settings.HandleWheel(-1)
+		case m.Context != nil:
+			m.Context.HandleWheel(-1)
+		}
+		return
+	}
+	if btn&tcell.WheelDown != 0 {
+		switch {
+		case m.Stream != nil:
+			m.Stream.HandleWheel(scrollStep)
+		case m.Inspect != nil:
+			m.Inspect.HandleWheel(scrollStep)
+		case m.Columns != nil:
+			m.Columns.HandleWheel(x, 1)
+		case m.Settings != nil:
+			m.Settings.HandleWheel(1)
+		case m.Context != nil:
+			m.Context.HandleWheel(1)
+		}
+		return
+	}
+
+	if btn&tcell.ButtonSecondary != 0 {
+		if m.Columns != nil {
+			m.Columns.HandleRightClick(x, y)
+		}
+		return
+	}
+
+	if btn&tcell.Button1 == 0 {
+		return
+	}
+
+	switch {
+	case m.Confirm != nil:
+		cb := m.Confirm.OnConfirm
+		keep, confirmed := m.Confirm.HandleClick(x, y)
+		if !keep {
+			m.CloseAll()
+			if confirmed && cb != nil {
+				cb()
+			}
+		}
+	case m.Columns != nil:
+		m.Columns.HandleClick(x, y)
+	case m.Settings != nil:
+		m.Settings.HandleClick(x, y)
+	case m.Bridge != nil:
+		m.Bridge.HandleClick(x, y)
+	case m.Pull != nil:
+		m.Pull.HandleClick(x, y)
+	case m.Context != nil:
+		keep, act := m.Context.HandleClick(x, y)
+		if !keep {
+			m.CloseAll()
+			if act != nil {
+				act()
+			}
+		}
 	}
 }
 
@@ -281,8 +522,10 @@ func (a *App) handleKey(ev *tcell.EventKey) bool {
 	}
 
 	switch res.Action {
-	case input.ActionQuit, input.ActionForceQuit:
+	case input.ActionForceQuit:
 		return false
+	case input.ActionQuit:
+		a.openQuitModal()
 	case input.ActionCancel:
 		a.state.ResizeMode = false
 		a.state.StatusNote = ""
@@ -365,29 +608,56 @@ func (a *App) handleKey(ev *tcell.EventKey) bool {
 	case input.ActionRefresh:
 		a.store.TriggerRefresh()
 		a.state.SetStatus("Docker 상태를 즉시 새로고침합니다.", 2*time.Second)
+	case input.ActionInspect:
+		a.openInspectSelected()
+	case input.ActionColumnConfig:
+		a.openColumnConfigModal()
+	case input.ActionGeneralSettings:
+		a.openGeneralSettingsModal()
+	case input.ActionStart:
+		if a.state.ActiveFocus == PanelContainers {
+			a.handleContainerAction("start")
+		}
 	case input.ActionRestart:
-		if a.state.ActiveFocus != PanelContainers {
+		if a.state.ActiveFocus == PanelContainers {
+			a.handleContainerAction("restart")
+		} else {
 			a.store.TriggerRefresh()
 			a.state.SetStatus("Docker 상태를 즉시 새로고침합니다.", 2*time.Second)
-		} else {
-			a.state.SetStatus("컨테이너 제어([R/r] Restart)는 Phase 3에서 구현 예정입니다.", 3*time.Second)
+		}
+	case input.ActionStop:
+		if a.state.ActiveFocus == PanelContainers {
+			a.handleContainerAction("stop")
+		}
+	case input.ActionLogs:
+		if a.state.ActiveFocus == PanelContainers {
+			a.openContainerLogs()
+		}
+	case input.ActionDeleteOrDown:
+		switch a.state.ActiveFocus {
+		case PanelContainers:
+			a.handleContainerAction("down")
+		case PanelImages:
+			a.handleImageDelete()
+		case PanelBridges:
+			a.handleBridgeDelete()
 		}
 	case input.ActionPull:
-		if a.state.ActiveFocus != PanelImages {
-			a.togglePause()
+		if a.state.ActiveFocus == PanelImages {
+			a.openImagePullModal()
 		} else {
-			a.state.SetStatus("이미지 Pull 모달은 Phase 3에서 구현 예정입니다.", 3*time.Second)
+			a.togglePause()
 		}
-	case input.ActionInspect:
-		a.state.SetStatus("Inspect 상세 팝업은 Phase 3에서 구현 예정입니다.", 3*time.Second)
-	case input.ActionColumnConfig:
-		a.state.SetStatus("컬럼 설정 모달(F2/c)은 Phase 3에서 구현 예정입니다.", 3*time.Second)
-	case input.ActionGeneralSettings:
-		a.state.SetStatus("일반 설정 모달(F3/o)은 Phase 3에서 구현 예정입니다.", 3*time.Second)
+	case input.ActionNew:
+		if a.state.ActiveFocus == PanelBridges {
+			a.openBridgeCreateModal()
+		}
+	case input.ActionEdit:
+		if a.state.ActiveFocus == PanelBridges {
+			a.openBridgeEditModal()
+		}
 	case input.ActionCopy, input.ActionCopyView:
 		a.state.SetStatus("클립보드 복사 및 COPY VIEW는 Phase 5에서 구현 예정입니다.", 3*time.Second)
-	case input.ActionStart, input.ActionDeleteOrDown, input.ActionStop, input.ActionLogs, input.ActionNew, input.ActionEdit:
-		a.state.SetStatus("제어 액션 및 모달은 Phase 3에서 구현 예정입니다.", 3*time.Second)
 	}
 	return true
 }
@@ -405,6 +675,14 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 		a.handleWheel(x, y, a.cfgMgr.General().MouseScrollLines)
 		return
 	}
+
+	// 마우스 우클릭: 대상 패널 선택 후 플로팅 컨텍스트 메뉴 오픈
+	if btn&tcell.ButtonSecondary != 0 {
+		a.selectPanelAndRowAt(x, y)
+		a.openContextMenu(x, y)
+		return
+	}
+
 	if btn&tcell.Button1 == 0 {
 		return
 	}
@@ -412,11 +690,11 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 	// 헤더 타이틀 / Issues 클릭
 	if y == hits.Layout.Header.Y {
 		if hits.IssuesSpan.Contains(x) {
-			a.state.SetStatus("Issues: https://github.com/parkjunhong/dockmon/issues (상세 모달은 Phase 3 예정)", 4*time.Second)
+			a.openIssuesModal()
 			return
 		}
 		if hits.TitleSpan.Contains(x) {
-			a.state.SetStatus("도움말 모달은 Phase 3에서 구현 예정입니다.", 3*time.Second)
+			a.openHelpModal()
 			return
 		}
 	}
@@ -458,7 +736,11 @@ func (a *App) handleMouse(ev *tcell.EventMouse) {
 		}
 	}
 
-	// 패널 내부 행 클릭 선택
+	a.selectPanelAndRowAt(x, y)
+}
+
+func (a *App) selectPanelAndRowAt(x, y int) {
+	hits := a.state.LastHits
 	if hits.Layout.TopPanel.Contains(x, y) {
 		a.state.FocusPanel(a.state.TopActiveTab)
 		if hits.TopRowsH > 0 && y >= hits.TopRowsY && y < hits.TopRowsY+hits.TopRowsH {
@@ -646,12 +928,10 @@ func (a *App) adjustInterval(delta float64) {
 }
 
 func (a *App) adjustVerticalRatio(delta float64) {
-	var applied float64
 	a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
 		g.SplitRatioVertical += delta
-		applied = g.SplitRatioVertical
 	})
-	applied = a.cfgMgr.General().SplitRatioVertical
+	applied := a.cfgMgr.General().SplitRatioVertical
 	if err := a.cfgMgr.Save(); err != nil {
 		a.state.SetStatus(fmt.Sprintf("상하 비율 %.0f%% (저장 실패: %v)", applied*100, err), 3*time.Second)
 		return

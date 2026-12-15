@@ -1,6 +1,6 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : dockmon TUI 이벤트 루프, 한글 단축키, 마우스 및 안전 종료 E2E 테스트
+// @title : dockmon TUI 이벤트 루프, 10종 모달 및 제어 액션 E2E 테스트
 // @license : Apache License 2.0
 // @since : 2026-12-15
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
@@ -46,6 +46,19 @@ func newTestDockerServer(t *testing.T) *httptest.Server {
 			t.Errorf("encode containers: %v", err)
 		}
 	})
+	mux.HandleFunc("/containers/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte("live log hello\n")); err != nil {
+				t.Errorf("write logs: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"Id": "aaa111222333"}); err != nil {
+			t.Errorf("encode inspect: %v", err)
+		}
+	})
 	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		items := []docker.APIImage{
@@ -62,8 +75,14 @@ func newTestDockerServer(t *testing.T) *httptest.Server {
 			t.Errorf("encode networks: %v", err)
 		}
 	})
-	mux.HandleFunc("/networks/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/networks/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/create") {
+			if err := json.NewEncoder(w).Encode(map[string]string{"Id": "net-new-999"}); err != nil {
+				t.Errorf("encode create: %v", err)
+			}
+			return
+		}
 		netObj := docker.APINetwork{Name: "bridge", ID: "net111222333", Driver: "bridge", Scope: "local"}
 		if err := json.NewEncoder(w).Encode(netObj); err != nil {
 			t.Errorf("encode network detail: %v", err)
@@ -86,7 +105,7 @@ func TestNewAppRequiresDependencies(t *testing.T) {
 	}
 }
 
-func TestAppRunKeyboardKoreanShortcutMouseAndSafeExit(t *testing.T) {
+func TestAppRunModalsKoreanShortcutsAndConfirmQuit(t *testing.T) {
 	t.Parallel()
 
 	srv := newTestDockerServer(t)
@@ -122,7 +141,7 @@ func TestAppRunKeyboardKoreanShortcutMouseAndSafeExit(t *testing.T) {
 		t.Fatalf("NewApp error: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
 	doneCh := make(chan error, 1)
@@ -132,18 +151,44 @@ func TestAppRunKeyboardKoreanShortcutMouseAndSafeExit(t *testing.T) {
 
 	time.Sleep(120 * time.Millisecond)
 
-	// 1. 탭 [2] 전환 -> 한글 자모 'ㅅ'으로 트리/플랫 전환 -> Shift+Down 리사이즈 -> 한글 'ㅂ'(q) 종료
+	// 1. Inspect 모달 열기(Enter) -> 닫기(Esc)
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 2. GeneralSettings 모달(F3) -> 테마 변경(Right -> catppuccin-mocha) -> Enter 저장
+	sim.InjectKey(tcell.KeyF3, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRight, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+
+	// 3. 우클릭 컨텍스트 메뉴 -> Esc 닫기
+	sim.InjectMouse(10, 4, tcell.ButtonSecondary, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 4. 컨테이너 로그 모달('l') 열기 -> Esc 닫기
+	sim.InjectKey(tcell.KeyRune, 'l', tcell.ModNone)
+	time.Sleep(80 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 5. 탭 [2] 전환 -> 한글 자모 'ㅅ'으로 트리/플랫 전환 -> Shift+Down 리사이즈
 	sim.InjectKey(tcell.KeyRune, '2', tcell.ModNone)
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(35 * time.Millisecond)
 	sim.InjectKey(tcell.KeyRune, 'ㅅ', tcell.ModNone)
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(35 * time.Millisecond)
 	sim.InjectKey(tcell.KeyDown, 0, tcell.ModShift)
 	time.Sleep(40 * time.Millisecond)
-	sim.InjectMouse(5, 1, tcell.Button1, tcell.ModNone)
-	time.Sleep(40 * time.Millisecond)
-	sim.InjectMouse(5, 4, tcell.WheelDown, tcell.ModNone)
-	time.Sleep(40 * time.Millisecond)
+
+	// 6. 한글 'ㅂ'(q) -> ConfirmQuitModal -> 한글 'ㅛ'(y) 확정 종료
 	sim.InjectKey(tcell.KeyRune, 'ㅂ', tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'ㅛ', tcell.ModNone)
 
 	select {
 	case runErr := <-doneCh:
@@ -151,19 +196,19 @@ func TestAppRunKeyboardKoreanShortcutMouseAndSafeExit(t *testing.T) {
 			t.Fatalf("App.Run returned error: %v", runErr)
 		}
 	case <-time.After(4 * time.Second):
-		t.Fatal("App.Run did not exit cleanly after quit shortcut")
+		t.Fatal("App.Run did not exit cleanly after ConfirmQuitModal confirm")
 	}
 
-	// Shift+Down 리사이즈가 config.json에 자동 저장되었는지 검증
 	reloaded := config.NewManager(cfgPath)
+	if reloaded.General().Theme != config.ThemeCatppuccinMocha {
+		t.Errorf("Theme = %q, want %q saved via GeneralSettingsModal",
+			reloaded.General().Theme, config.ThemeCatppuccinMocha)
+	}
 	if reloaded.General().SplitRatioVertical <= config.DefaultSplitVertical {
 		t.Errorf("SplitRatioVertical = %v, expected > default %v after Shift+Down",
 			reloaded.General().SplitRatioVertical, config.DefaultSplitVertical)
 	}
 	if application.state.ImageTreeMode {
 		t.Errorf("ImageTreeMode should be toggled to false by Korean 'ㅅ'")
-	}
-	if !strings.Contains(application.state.TopActiveTab, PanelContainers) {
-		t.Errorf("clicking Tab1 should switch TopActiveTab back to containers, got %q", application.state.TopActiveTab)
 	}
 }

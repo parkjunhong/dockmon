@@ -103,6 +103,11 @@ func (c *Collector) SystemdIndex() *SystemdUnitIndex {
 	return c.systemdIndex
 }
 
+// Registry는 내부 영속 ContainerRegistry 인스턴스를 반환합니다(미설정 시 nil).
+func (c *Collector) Registry() *ContainerRegistry {
+	return c.registry
+}
+
 // SetFilters는 컨테이너 및 이미지 전체 표시 필터를 런타임에 변경합니다.
 func (c *Collector) SetFilters(showAllContainers, showAllImages bool) {
 	c.mu.Lock()
