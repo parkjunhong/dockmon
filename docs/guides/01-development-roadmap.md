@@ -19,11 +19,11 @@
 - [x] `--once` 비대화형 스냅샷 출력 + stderr TTY 스피너 완성 및 단위 테스트
 
 ## Phase 2: TUI 엔진 · TrueColor 테마 · 4패널 대시보드 (`[1]`~`[4]`)
-- [ ] `internal/ui/theme.go`: 24-bit TrueColor 테마 4종(`tokyo-night`, `catppuccin-mocha`, `high-contrast`, `classic`) + 16/256색 자동 폴백
-- [ ] `internal/ui/layout.go`: `LayoutEngine` + 반응형 비율 계산 + `[5]` 자동 숨김 판정
-- [ ] `internal/ui/`: 헤더(`Issues` 빨간 배지), 푸터(제작자 배지 우선 축소), `[1] CONTAINERS`, `[2] IMAGES`(트리 그룹), `[3] BRIDGE NETWORKS`, `[4] NETWORK DETAIL`
-- [ ] `internal/input/keymap.go`: 한글 2벌식 자모 → 영문 단축키 정규화 + 키 라우팅
-- [ ] `internal/app/`: 이벤트 루프, Dirty-flag 렌더링, 정렬/횡스크롤/행 선택
+- [x] `internal/ui/theme.go`: 24-bit TrueColor 테마 4종(`tokyo-night`, `catppuccin-mocha`, `high-contrast`, `classic`) + 16/256색 자동 폴백
+- [x] `internal/ui/layout.go`: `LayoutEngine` + 반응형 비율 계산 + `[5]` 자동 숨김 판정
+- [x] `internal/ui/`: 헤더(`Issues` 빨간 배지), 푸터(제작자 배지 우선 축소), `[1] CONTAINERS`, `[2] IMAGES`(트리 그룹), `[3] BRIDGE NETWORKS`, `[4] NETWORK DETAIL`
+- [x] `internal/input/keymap.go`: 한글 2벌식 자모 → 영문 단축키 정규화 + 키 라우팅
+- [x] `internal/app/`: 이벤트 루프, Dirty-flag 렌더링, 정렬/횡스크롤/행 선택
 
 ## Phase 3: 모달 시스템 10종 및 Docker 제어 액션
 - [ ] `InspectModal` + 통합 `Issues` 안내 모달(모든 환경 통일)

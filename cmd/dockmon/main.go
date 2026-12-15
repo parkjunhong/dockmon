@@ -21,12 +21,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parkjunhong/dockmon/internal/app"
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.3"
+const FileVersion = "2026.12.15.4"
 
 const exitNotImplemented = 2
 
@@ -61,6 +62,7 @@ type runtimeDeps struct {
 	isTTY       func() bool
 	isStderrTTY func() bool
 	collectOnce func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error)
+	runTUI      func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64) error
 }
 
 func defaultRuntimeDeps() runtimeDeps {
@@ -73,6 +75,23 @@ func defaultRuntimeDeps() runtimeDeps {
 				return docker.MonitorSnapshot{}, err
 			}
 			return collector.CollectOnce(ctx), nil
+		},
+		runTUI: func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64) error {
+			collector, err := docker.NewCollector(ctx, collectorOpts)
+			if err != nil {
+				return err
+			}
+			store := docker.NewDataStore(collector, intervalSec)
+			application, err := app.NewApp(app.Options{
+				Store:         store,
+				ConfigManager: cfgMgr,
+				VersionTitle:  FormatVersionTitle(),
+				ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
+			})
+			if err != nil {
+				return err
+			}
+			return application.Run(ctx)
 		},
 	}
 }
@@ -124,6 +143,11 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	if loadErr := cfgMgr.LastLoadError(); loadErr != nil {
 		debugLog(stderr, opts.Verbose, "config load fallback to defaults: %v", loadErr)
 	}
+	if opts.MouseScrollLines != nil {
+		cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
+			g.MouseScrollLines = *opts.MouseScrollLines
+		})
+	}
 	gen := cfgMgr.General()
 
 	effBridgePort := gen.ClipboardBridgePort
@@ -133,10 +157,6 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	effInterval := gen.RefreshIntervalSec
 	if opts.Interval != nil {
 		effInterval = *opts.Interval
-	}
-	effMouseScroll := gen.MouseScrollLines
-	if opts.MouseScrollLines != nil {
-		effMouseScroll = *opts.MouseScrollLines
 	}
 	effShowAllContainers := gen.ShowAllContainers
 	if opts.RunningOnly {
@@ -153,7 +173,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		"config=%s interval=%.1fs scroll=%d show_all_containers=%t show_all_images=%t theme=%s bridge_port=%d",
 		cfgMgr.ConfigPath(),
 		effInterval,
-		effMouseScroll,
+		gen.MouseScrollLines,
 		effShowAllContainers,
 		effShowAllImages,
 		gen.Theme,
@@ -176,18 +196,20 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		return &exitError{code: exitNotImplemented, err: errors.New("--setup-ssh-bridge mode not implemented yet")}
 	}
 
+	registry := docker.NewContainerRegistry(config.ResolveRegistryPath(opts.ConfigPath), 60*time.Second)
+	collectorOpts := docker.CollectorOptions{
+		ShowAllContainers: effShowAllContainers,
+		ShowAllImages:     effShowAllImages,
+		Verbose:           opts.Verbose,
+		Registry:          registry,
+	}
+
 	if opts.Once {
 		debugLog(stderr, opts.Verbose, "once mode format=%s", opts.Format)
 		spinnerEnabled := !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY()
 		spinner := StartStepSpinner(ctx, stderr, spinnerEnabled, "Docker 리소스 및 브릿지 상태 수집")
 
-		registry := docker.NewContainerRegistry(config.ResolveRegistryPath(opts.ConfigPath), 60*time.Second)
-		snap, collectErr := deps.collectOnce(ctx, docker.CollectorOptions{
-			ShowAllContainers: effShowAllContainers,
-			ShowAllImages:     effShowAllImages,
-			Verbose:           opts.Verbose,
-			Registry:          registry,
-		})
+		snap, collectErr := deps.collectOnce(ctx, collectorOpts)
 		if collectErr != nil {
 			spinner.Stop("실패", false)
 			spinner.Clear()
@@ -214,8 +236,14 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		return &exitError{code: 1, err: ErrNotTTY}
 	}
 
-	fmt.Fprintln(stderr, "[INFO] 대화형 TUI 대시보드는 Phase 2(internal/ui, internal/app)에서 구현 예정입니다.")
-	return &exitError{code: exitNotImplemented, err: errors.New("interactive TUI mode not implemented yet")}
+	if deps.runTUI == nil {
+		return &exitError{code: 1, err: errors.New("TUI 실행기가 초기화되지 않았습니다")}
+	}
+	if err := deps.runTUI(ctx, cfgMgr, collectorOpts, effInterval); err != nil {
+		fmt.Fprintf(stderr, "[ERROR] TUI 실행 중 오류가 발생했습니다: %v\n", err)
+		return &exitError{code: 1, err: err}
+	}
+	return nil
 }
 
 func main() {
