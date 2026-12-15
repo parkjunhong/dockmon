@@ -19,12 +19,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/parkjunhong/dockmon/internal/config"
+	"github.com/parkjunhong/dockmon/internal/docker"
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.2"
+const FileVersion = "2026.12.15.3"
 
 const exitNotImplemented = 2
 
@@ -55,6 +57,26 @@ func exitCode(err error) int {
 	return 1
 }
 
+type runtimeDeps struct {
+	isTTY       func() bool
+	isStderrTTY func() bool
+	collectOnce func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error)
+}
+
+func defaultRuntimeDeps() runtimeDeps {
+	return runtimeDeps{
+		isTTY:       defaultIsTTY,
+		isStderrTTY: isStderrTTY,
+		collectOnce: func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error) {
+			collector, err := docker.NewCollector(ctx, opts)
+			if err != nil {
+				return docker.MonitorSnapshot{}, err
+			}
+			return collector.CollectOnce(ctx), nil
+		},
+	}
+}
+
 func defaultIsTTY() bool {
 	inInfo, errIn := os.Stdin.Stat()
 	outInfo, errOut := os.Stdout.Stat()
@@ -72,6 +94,12 @@ func debugLog(w io.Writer, enabled bool, format string, args ...any) {
 }
 
 func run(ctx context.Context, argv []string, stdout, stderr io.Writer, isTTY func() bool) error {
+	deps := defaultRuntimeDeps()
+	deps.isTTY = isTTY
+	return runWithDeps(ctx, argv, stdout, stderr, deps)
+}
+
+func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, deps runtimeDeps) error {
 	if err := ctx.Err(); err != nil {
 		return &exitError{code: 1, err: fmt.Errorf("실행이 취소되었습니다: %w", err)}
 	}
@@ -150,11 +178,38 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer, isTTY fun
 
 	if opts.Once {
 		debugLog(stderr, opts.Verbose, "once mode format=%s", opts.Format)
-		fmt.Fprintln(stderr, "[INFO] --once 모드는 Phase 1(internal/docker)에서 구현 예정입니다.")
-		return &exitError{code: exitNotImplemented, err: errors.New("--once mode not implemented yet")}
+		spinnerEnabled := !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY()
+		spinner := StartStepSpinner(ctx, stderr, spinnerEnabled, "Docker 리소스 및 브릿지 상태 수집")
+
+		registry := docker.NewContainerRegistry(config.ResolveRegistryPath(opts.ConfigPath), 60*time.Second)
+		snap, collectErr := deps.collectOnce(ctx, docker.CollectorOptions{
+			ShowAllContainers: effShowAllContainers,
+			ShowAllImages:     effShowAllImages,
+			Verbose:           opts.Verbose,
+			Registry:          registry,
+		})
+		if collectErr != nil {
+			spinner.Stop("실패", false)
+			spinner.Clear()
+			fmt.Fprintf(stderr, "[ERROR] Docker 수집기 초기화 실패: %v\n", collectErr)
+			return &exitError{code: 1, err: collectErr}
+		}
+
+		if snap.DockerOK {
+			spinner.Stop("완료", true)
+		} else {
+			spinner.Stop("실패", false)
+		}
+		spinner.Clear()
+
+		code := RenderOnceOutput(stdout, stderr, snap, cfgMgr, opts.Format, FormatVersionTitle(), FileVersion)
+		if code != 0 {
+			return &exitError{code: code, err: errors.New(snap.Error)}
+		}
+		return nil
 	}
 
-	if isTTY == nil || !isTTY() {
+	if deps.isTTY == nil || !deps.isTTY() {
 		fmt.Fprintln(stderr, "[ERROR] 대화형 터미널(TTY)이 아닙니다. 비대화형 환경에서는 '--once' 옵션을 사용하세요.")
 		return &exitError{code: 1, err: ErrNotTTY}
 	}
@@ -165,7 +220,7 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer, isTTY fun
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, defaultIsTTY)
+	err := runWithDeps(ctx, os.Args[1:], os.Stdout, os.Stderr, defaultRuntimeDeps())
 	stop()
 	os.Exit(exitCode(err))
 }
