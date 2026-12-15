@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/parkjunhong/dockmon/internal/clipboard"
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/network"
@@ -332,5 +333,89 @@ func TestAppTerminalBSPSplitCtrlDragAndExitPrune(t *testing.T) {
 	pastedTxt := createdPanes[0].Emulator().GetSelectedText(0, 0, 5, 60)
 	if strings.TrimSpace(pastedTxt) == "" {
 		t.Errorf("expected pasted text in terminal pane #1, got empty")
+	}
+}
+
+func TestAppCopyOSC52FallbackAndF9CopyView(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+	sim := tcell.NewSimulationScreen("UTF-8")
+
+	vteUnsupported := false
+	var copiedByFn string
+	application, err := NewApp(Options{
+		Store:          store,
+		ConfigManager:  cfgMgr,
+		VersionTitle:   "dockmon v2.0.0-dev (test)",
+		ShortTitle:     "dockmon v2.0.0-dev",
+		Screen:         sim,
+		OSC52Supported: &vteUnsupported,
+		CopyFunc: func(_ context.Context, text string) clipboard.CopyResult {
+			copiedByFn = text
+			return clipboard.CopyResult{OK: true, Channel: "OSC52"}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- application.Run(ctx)
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+
+	// 1. 한글 'ㅛ'(y) 복사 -> OSC52 + VTE 미지원(false) + auto 정책 -> CopyBufferView 자동 오픈
+	sim.InjectKey(tcell.KeyRune, 'ㅛ', tcell.ModNone)
+	time.Sleep(50 * time.Millisecond)
+	// CopyBufferView에서 Esc로 닫기
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+
+	// 2. F9로 직접 CopyBufferView 오픈 -> F9로 닫기
+	sim.InjectKey(tcell.KeyF9, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyF9, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+
+	// 3. Ctrl+C 종료
+	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+
+	select {
+	case runErr := <-doneCh:
+		if runErr != nil {
+			t.Fatalf("App.Run returned error: %v", runErr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("App.Run did not exit cleanly")
+	}
+
+	if !strings.Contains(copiedByFn, "NAMES        : alpha") {
+		t.Errorf("CopyFunc payload = %q, want container summary containing 'alpha'", copiedByFn)
+	}
+	if application.state.Modal.CopyView != nil {
+		t.Errorf("CopyView should be closed after Esc/F9")
 	}
 }

@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.3"
+const FileVersion = "2026.12.15.4"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -71,6 +71,7 @@ func (ts *TableState) ClampSelection(count int) {
 
 // ModalSlot은 현재 화면 위에 표시 중인 단일 활성 모달을 보유합니다.
 type ModalSlot struct {
+	CopyView *ui.CopyBufferView
 	Inspect  *ui.InspectModal
 	Confirm  *ui.ConfirmActionModal
 	Sudo     *ui.SudoPasswordModal
@@ -84,7 +85,8 @@ type ModalSlot struct {
 
 // Active는 현재 열려 있는 모달이 있는지 반환합니다.
 func (m *ModalSlot) Active() bool {
-	return m.Inspect != nil ||
+	return m.CopyView != nil ||
+		m.Inspect != nil ||
 		m.Confirm != nil ||
 		m.Sudo != nil ||
 		m.Columns != nil ||

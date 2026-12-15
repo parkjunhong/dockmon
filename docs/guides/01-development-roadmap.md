@@ -40,11 +40,11 @@
 - [x] 전 패널(`[1]`~`[5]`) 영역 한정 `Ctrl + 좌클릭 드래그` 반전 선택 + 미니 선택 메뉴(`Copy` / `Paste to [5.x]` / `Cancel`)
 
 ## Phase 5: 클립보드 · Write-Only SSH 브릿지 · DA2 (`61/65`)
-- [ ] `internal/clipboard/`: `DOCKMON1` 브릿지 서버·클라이언트 (프로토콜 100% 호환 — 기존 Python/Go 혼용 가능!)
-- [ ] 로컬 OS CLI + **순수 Go X11(`xgb`)** 클립보드 백엔드 (헬퍼 프로세스 0개)
-- [ ] `systemctl --user show-environment` 동적 GUI 환경변수 갱신·재시도 + `graphical-session.target` 유닛 생성
-- [ ] `--setup-ssh-bridge`: `ControlMaster auto` + `Match !exec` 무경고 `~/.ssh/config` 블록 (`0600`)
-- [ ] `DA2` (`ESC[>c`) 파서 (`term_type` `61`/`65` + `< 7800`) + `CopyBufferView`(`F9`)
+- [x] `internal/clipboard/`: `DOCKMON1` 브릿지 서버·클라이언트 (프로토콜 100% 호환 — 기존 Python/Go 혼용 가능!)
+- [x] 로컬 OS CLI + **순수 Go X11(`xgb`)** 클립보드 백엔드 (헬퍼 프로세스 0개)
+- [x] `systemctl --user show-environment` 동적 GUI 환경변수 갱신·재시도 + `graphical-session.target` 유닛 생성
+- [x] `--setup-ssh-bridge`: `ControlMaster auto` + `Match !exec` 무경고 `~/.ssh/config` 블록 (`0600`)
+- [x] `DA2` (`ESC[>c`) 파서 (`term_type` `61`/`65` + `< 7800`) + `CopyBufferView`(`F9`)
 
 ## Phase 6: 품질 검증 · 크로스 빌드 · 릴리스 · `sciectl` 연계
 - [ ] 전체 테스트 스위트 `go test -race -cover ./...` 통과

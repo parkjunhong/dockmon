@@ -448,3 +448,10 @@ func (m *StreamModal) HandleWheel(delta int) {
 		m.autoFollow = true
 	}
 }
+
+// Title은 스트림 모달의 제목 문자열을 스레드 안전하게 반환합니다.
+func (m *StreamModal) Title() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.title
+}
