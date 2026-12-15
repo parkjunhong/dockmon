@@ -149,7 +149,7 @@ func (a *App) handleTerminalKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 		a.cycleTerminalFocus()
 		return true
 	case input.ActionCopyView:
-		a.state.SetStatus("전체폭 무테두리 COPY VIEW([F9])는 Phase 5에서 구현 예정입니다.", 3*time.Second)
+		a.openCopyViewForFocusedPanel()
 		return true
 	case input.ActionTermNavUp:
 		a.moveTerminalFocus("up")
@@ -204,17 +204,6 @@ func (a *App) pasteTextToTerminal(text string) bool {
 	}
 	a.state.SetStatus(fmt.Sprintf("터미널 [5.%d]에 붙여넣기 완료 (%s)", leaf.PaneID, detail), 4*time.Second)
 	return true
-}
-
-func (a *App) copyText(label, text string) {
-	a.state.LastCopiedText = text
-	lines := strings.Count(text, "\n") + 1
-	runes := len([]rune(text))
-	detail := fmt.Sprintf("%d자", runes)
-	if lines > 1 {
-		detail = fmt.Sprintf("%d줄, %d자", lines, runes)
-	}
-	a.state.SetStatus(fmt.Sprintf("%s 선택 저장 (%s · 시스템 클립보드 브릿지는 Phase 5에서 연동)", label, detail), 4*time.Second)
 }
 
 func (a *App) buildMouseGeometry() input.MouseGeometry {

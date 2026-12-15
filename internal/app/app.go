@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/parkjunhong/dockmon/internal/clipboard"
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/input"
@@ -32,28 +33,37 @@ var ErrMissingDependency = errors.New("필수 의존성(Store 또는 ConfigManag
 
 // Options는 TUI App 인스턴스 생성 시 전달하는 구성 옵션입니다.
 type Options struct {
-	Store           *docker.DataStore
-	ConfigManager   *config.Manager
-	VersionTitle    string
-	ShortTitle      string
-	Screen          tcell.Screen
-	ShellCmd        string
-	TerminalFactory terminal.PaneFactory
-	PointerWriter   input.PointerWriter
+	Store            *docker.DataStore
+	ConfigManager    *config.Manager
+	VersionTitle     string
+	ShortTitle       string
+	Screen           tcell.Screen
+	ShellCmd         string
+	TerminalFactory  terminal.PaneFactory
+	PointerWriter    input.PointerWriter
+	OSC52Supported   *bool
+	BridgePort       int
+	BridgeSocketPath string
+	CopyFunc         func(ctx context.Context, text string) clipboard.CopyResult
 }
 
 // App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드, 10종 모달,
-// [5] BSP 내부 터미널 및 정밀 마우스 UX를 조율합니다.
+// [5] BSP 내부 터미널, 정밀 마우스 UX 및 통합 클립보드 복사를 조율합니다.
 type App struct {
-	store        *docker.DataStore
-	cfgMgr       *config.Manager
-	versionTitle string
-	shortTitle   string
-	customScreen tcell.Screen
-	renderer     *ui.Renderer
-	state        *State
-	terminalWS   *terminal.Workspace
-	pointer      input.PointerWriter
+	store              *docker.DataStore
+	cfgMgr             *config.Manager
+	versionTitle       string
+	shortTitle         string
+	customScreen       tcell.Screen
+	activeScreen       tcell.Screen
+	renderer           *ui.Renderer
+	state              *State
+	terminalWS         *terminal.Workspace
+	pointer            input.PointerWriter
+	osc52Supported     *bool
+	bridgePortOverride int
+	bridgeSocketPath   string
+	copyFn             func(ctx context.Context, text string) clipboard.CopyResult
 
 	runCtx        context.Context
 	bgWg          sync.WaitGroup
@@ -81,16 +91,20 @@ func NewApp(opts Options) (*App, error) {
 		}
 	}
 	a := &App{
-		store:        opts.Store,
-		cfgMgr:       opts.ConfigManager,
-		versionTitle: opts.VersionTitle,
-		shortTitle:   opts.ShortTitle,
-		customScreen: opts.Screen,
-		renderer:     ui.NewRenderer(gen.Theme),
-		state:        NewState(),
-		pointer:      ptr,
-		notifyCh:     make(chan struct{}, 1),
-		actionCh:     make(chan actionResultMsg, 16),
+		store:              opts.Store,
+		cfgMgr:             opts.ConfigManager,
+		versionTitle:       opts.VersionTitle,
+		shortTitle:         opts.ShortTitle,
+		customScreen:       opts.Screen,
+		renderer:           ui.NewRenderer(gen.Theme),
+		state:              NewState(),
+		pointer:            ptr,
+		osc52Supported:     opts.OSC52Supported,
+		bridgePortOverride: opts.BridgePort,
+		bridgeSocketPath:   opts.BridgeSocketPath,
+		copyFn:             opts.CopyFunc,
+		notifyCh:           make(chan struct{}, 1),
+		actionCh:           make(chan actionResultMsg, 16),
 	}
 	if opts.TerminalFactory != nil {
 		a.terminalWS = terminal.NewWorkspaceWithFactory(opts.TerminalFactory, a.notifyRender)
@@ -120,6 +134,7 @@ func (a *App) Run(parentCtx context.Context) error {
 		return fmt.Errorf("터미널 화면 초기화 실패: %w", err)
 	}
 
+	a.activeScreen = screen
 	screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseMotionEvents | tcell.MouseDragEvents)
 	screen.Clear()
 
@@ -146,7 +161,11 @@ func (a *App) Run(parentCtx context.Context) error {
 
 	defer func() {
 		a.pointer.SetPointer("default")
+		if a.state.Modal.CopyView != nil {
+			a.closeCopyView(screen)
+		}
 		a.state.Modal.CloseAll()
+		a.activeScreen = nil
 		if a.terminalWS != nil {
 			a.terminalWS.CloseAll()
 		}
@@ -315,6 +334,8 @@ func (a *App) renderActiveModal(screen tcell.Screen, areaW int) {
 	th := a.renderer.Theme()
 	m := &a.state.Modal
 	switch {
+	case m.CopyView != nil:
+		m.CopyView.Render(screen, th)
 	case m.Stream != nil:
 		m.Stream.Render(screen, th, areaW)
 	case m.Inspect != nil:
@@ -377,18 +398,28 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 func (a *App) handleModalKey(ev *tcell.EventKey) {
 	m := &a.state.Modal
 	switch {
+	case m.CopyView != nil:
+		if !m.CopyView.HandleKey(ev) {
+			a.closeCopyView(a.activeScreen)
+		}
 	case m.Stream != nil:
+		title := m.Stream.Title()
 		keep, wantCopy := m.Stream.HandleKey(ev)
 		if wantCopy {
-			a.state.SetStatus("클립보드 복사(SSH 브릿지/OSC52)는 Phase 5에서 연동 예정입니다.", 3*time.Second)
+			txt := m.Stream.PlainText()
+			a.copyText(title, txt)
+			return
 		}
 		if !keep {
 			m.CloseAll()
 		}
 	case m.Inspect != nil:
+		title := m.Inspect.Title
 		keep, wantCopy := m.Inspect.HandleKey(ev)
 		if wantCopy {
-			a.state.SetStatus("클립보드 복사(SSH 브릿지/OSC52)는 Phase 5에서 연동 예정입니다.", 3*time.Second)
+			txt := m.Inspect.PlainText()
+			a.copyText(title, txt)
+			return
 		}
 		if !keep {
 			m.CloseAll()
@@ -738,8 +769,10 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 		if a.state.ActiveFocus == PanelBridges {
 			a.openBridgeEditModal()
 		}
-	case input.ActionCopy, input.ActionCopyView:
-		a.state.SetStatus("클립보드 복사 및 COPY VIEW는 Phase 5에서 구현 예정입니다.", 3*time.Second)
+	case input.ActionCopy:
+		a.copyFocusedPanel()
+	case input.ActionCopyView:
+		a.openCopyViewForFocusedPanel()
 	}
 	return true
 }

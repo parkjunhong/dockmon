@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.3"
+const FileVersion = "2026.12.15.4"
 
 // Theme는 대시보드 전역 UI 요소에 적용하는 시맨틱 tcell.Style 토큰 집합입니다.
 // 순수 값 구조체이므로 여러 고루틴에서 안전하게 읽을 수 있습니다.

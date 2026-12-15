@@ -146,3 +146,34 @@ func TestExtractScreenSelectionWideCharsAndResizeOverlays(t *testing.T) {
 		t.Errorf("drag handle center char = %q, want '✥'", gripc)
 	}
 }
+
+func TestCopyBufferViewRenderBorderlessAndKeys(t *testing.T) {
+	t.Parallel()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 28)
+
+	cv := NewCopyBufferView("Container alpha", "NAMES : alpha\nIMAGE : nginx:1.27\n한글 요약 테스트", true)
+	cv.Render(sim, ResolveTheme(config.ThemeTokyoNight))
+	sim.Show()
+
+	// x=0에 세로 벽(│) 없이 바로 원문 첫 글자('N')가 출력되어야 함
+	firstChar, _, _, _ := sim.GetContent(0, cv.lastRect.Y+1)
+	if firstChar != 'N' {
+		t.Fatalf("CopyBufferView body x=0 char = %q, want 'N' (borderless)", firstChar)
+	}
+
+	if !cv.HandleKey(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone)) {
+		t.Errorf("KeyDown should keep CopyBufferView open")
+	}
+	if cv.HandleKey(tcell.NewEventKey(tcell.KeyF9, 0, tcell.ModNone)) {
+		t.Errorf("F9 should close CopyBufferView")
+	}
+	if cv.HandleKey(tcell.NewEventKey(tcell.KeyRune, 'ㅂ', tcell.ModNone)) {
+		t.Errorf("Korean 'ㅂ'(q) should close CopyBufferView")
+	}
+}
