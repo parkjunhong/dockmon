@@ -1,3 +1,13 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : dockmon Long Option 전용 CLI 인자 파서, 버전 포맷터 및 도움말 출력기
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
 package main
 
 import (
@@ -11,10 +21,11 @@ import (
 	"github.com/parkjunhong/dockmon/internal/config"
 )
 
-// 빌드 시 -ldflags "-X main.Version=... -X main.BuildDate=... -X main.Commit=..."로 주입됩니다.
+// 아래 빌드 메타데이터 변수는 빌드 시 -ldflags "-X main.Version=... -X main.BuildDate=... -X main.Commit=..."
+// 주입 전용으로만 사용하며 런타임 중 변경하지 않습니다.
 var (
 	Version   = "v2.0.0-dev"
-	BuildDate = "dev"
+	BuildDate = ""
 	Commit    = "unknown"
 )
 
@@ -23,7 +34,20 @@ const (
 	issuesURL = "https://github.com/parkjunhong/dockmon/issues"
 )
 
-// CLIOptions는 Long Option 전용 CLI 파싱 결과를 담습니다.
+// CLI 인자 파싱 및 실행 전제 조건 검증 시 반환되는 센티넬 오류입니다.
+var (
+	// ErrInvalidOption은 정의되지 않은 옵션, 단일 하이픈 Short Option 또는 위치 인자가 전달되었을 때 반환됩니다.
+	ErrInvalidOption = errors.New("알 수 없는 옵션입니다")
+	// ErrMissingOptionValue는 값을 필요로 하는 옵션에 인자가 누락되었을 때 반환됩니다.
+	ErrMissingOptionValue = errors.New("옵션 값이 누락되었습니다")
+	// ErrInvalidOptionValue는 옵션 값의 형식이나 허용 범위가 올바르지 않을 때 반환됩니다.
+	ErrInvalidOptionValue = errors.New("옵션 값이 유효하지 않습니다")
+	// ErrNotTTY는 대화형 TUI 실행 시 표준 입출력이 TTY가 아닐 때 반환됩니다.
+	ErrNotTTY = errors.New("대화형 터미널(TTY)이 아닙니다")
+)
+
+// CLIOptions는 Long Option 전용 CLI 파싱 결과를 담는 불변 설정 구조체입니다.
+// 불변식: ParseArgs가 nil 오류와 함께 반환한 인스턴스의 모든 수치·열거 필드는 유효 범위 내에 있습니다.
 type CLIOptions struct {
 	Interval         *float64
 	MouseScrollLines *int
@@ -41,9 +65,13 @@ type CLIOptions struct {
 	Help             bool
 }
 
-// FormatVersionTitle은 헤더 및 --version 출력에 사용하는 버전 문자열을 반환합니다.
+// FormatVersionTitle은 상단 헤더 및 --version 출력에 사용하는 표준 버전 문자열을 반환합니다.
+// BuildDate가 주입되지 않았으면 FileVersion 상수를 기본 날짜 메타로 사용합니다.
 func FormatVersionTitle() string {
 	meta := strings.TrimSpace(BuildDate)
+	if meta == "" {
+		meta = FileVersion
+	}
 	commit := strings.TrimSpace(Commit)
 	if commit != "" && commit != "unknown" {
 		if meta != "" {
@@ -58,8 +86,9 @@ func FormatVersionTitle() string {
 	return fmt.Sprintf("%s %s (%s)", config.AppName, Version, meta)
 }
 
-// ParseArgs는 Long Option 전용 규격으로 argv를 파싱하고 유효성을 검증합니다.
-// 단일 하이픈 Short Option(-h, -v 등)과 위치 인자는 모두 오류로 거부합니다.
+// ParseArgs는 Long Option 전용 규격으로 argv를 파싱하고 값의 형식 및 허용 범위를 검증합니다.
+// 단일 하이픈 Short Option(-h, -v 등)이나 위치 인자가 포함되면 ErrInvalidOption을,
+// 값이 누락되면 ErrMissingOptionValue를, 범위·형식 위반 시 ErrInvalidOptionValue를 래핑해 반환합니다.
 func ParseArgs(argv []string) (*CLIOptions, error) {
 	opts := &CLIOptions{
 		Format: "table",
@@ -68,7 +97,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
 		if !strings.HasPrefix(arg, "--") || arg == "--" {
-			return nil, fmt.Errorf("알 수 없는 옵션입니다: %s", arg)
+			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
 
 		name := arg
@@ -83,12 +112,12 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 		nextValue := func() (string, error) {
 			if hasEq {
 				if val == "" {
-					return "", fmt.Errorf("%s 옵션에 값이 필요합니다.", name)
+					return "", fmt.Errorf("%s 옵션에 값이 필요합니다: %w", name, ErrMissingOptionValue)
 				}
 				return val, nil
 			}
 			if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "--") {
-				return "", fmt.Errorf("%s 옵션에 값이 필요합니다.", name)
+				return "", fmt.Errorf("%s 옵션에 값이 필요합니다: %w", name, ErrMissingOptionValue)
 			}
 			i++
 			return argv[i], nil
@@ -96,7 +125,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 
 		requireNoValue := func() error {
 			if hasEq {
-				return fmt.Errorf("%s 옵션은 값을 받지 않습니다.", name)
+				return fmt.Errorf("%s 옵션은 값을 받지 않습니다: %w", name, ErrInvalidOptionValue)
 			}
 			return nil
 		}
@@ -149,7 +178,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 			}
 			v, err := strconv.ParseFloat(raw, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return nil, fmt.Errorf("--interval 값은 %.1f ~ %.1f 초 사이의 숫자여야 합니다.", config.MinRefreshInterval, config.MaxRefreshInterval)
+				return nil, fmt.Errorf("--interval 값은 %.1f ~ %.1f 초 사이의 숫자여야 합니다: %w", config.MinRefreshInterval, config.MaxRefreshInterval, ErrInvalidOptionValue)
 			}
 			opts.Interval = &v
 		case "--mouse-scroll-lines":
@@ -159,7 +188,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 			}
 			v, err := strconv.Atoi(raw)
 			if err != nil {
-				return nil, fmt.Errorf("--mouse-scroll-lines 값은 %d ~ %d 사이 정수여야 합니다.", config.MinMouseScrollLines, config.MaxMouseScrollLines)
+				return nil, fmt.Errorf("--mouse-scroll-lines 값은 %d ~ %d 사이 정수여야 합니다: %w", config.MinMouseScrollLines, config.MaxMouseScrollLines, ErrInvalidOptionValue)
 			}
 			opts.MouseScrollLines = &v
 		case "--config":
@@ -181,7 +210,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 			}
 			v, err := strconv.Atoi(raw)
 			if err != nil {
-				return nil, errors.New("--bridge-port 값은 0(비활성) 또는 1024 ~ 65535 사이 정수여야 합니다.")
+				return nil, fmt.Errorf("--bridge-port 값은 0(비활성) 또는 1024 ~ 65535 사이 정수여야 합니다: %w", ErrInvalidOptionValue)
 			}
 			opts.BridgePort = &v
 		case "--bridge-socket":
@@ -191,7 +220,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 			}
 			opts.BridgeSocket = raw
 		default:
-			return nil, fmt.Errorf("알 수 없는 옵션입니다: %s", arg)
+			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
 	}
 
@@ -200,22 +229,22 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 	}
 
 	if opts.Interval != nil && (*opts.Interval < config.MinRefreshInterval || *opts.Interval > config.MaxRefreshInterval) {
-		return nil, fmt.Errorf("--interval 값은 %.1f ~ %.1f 초 사이여야 합니다.", config.MinRefreshInterval, config.MaxRefreshInterval)
+		return nil, fmt.Errorf("--interval 값은 %.1f ~ %.1f 초 사이여야 합니다: %w", config.MinRefreshInterval, config.MaxRefreshInterval, ErrInvalidOptionValue)
 	}
 	if opts.MouseScrollLines != nil && (*opts.MouseScrollLines < config.MinMouseScrollLines || *opts.MouseScrollLines > config.MaxMouseScrollLines) {
-		return nil, fmt.Errorf("--mouse-scroll-lines 값은 %d ~ %d 사이 정수여야 합니다.", config.MinMouseScrollLines, config.MaxMouseScrollLines)
+		return nil, fmt.Errorf("--mouse-scroll-lines 값은 %d ~ %d 사이 정수여야 합니다: %w", config.MinMouseScrollLines, config.MaxMouseScrollLines, ErrInvalidOptionValue)
 	}
 	if opts.BridgePort != nil && !config.IsValidBridgePort(*opts.BridgePort) {
-		return nil, errors.New("--bridge-port 값은 0(비활성) 또는 1024 ~ 65535 사이 정수여야 합니다.")
+		return nil, fmt.Errorf("--bridge-port 값은 0(비활성) 또는 1024 ~ 65535 사이 정수여야 합니다: %w", ErrInvalidOptionValue)
 	}
 	if opts.Format != "table" && opts.Format != "json" {
-		return nil, fmt.Errorf("--format 값은 'table' 또는 'json' 이어야 합니다: %s", opts.Format)
+		return nil, fmt.Errorf("--format 값은 'table' 또는 'json' 이어야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
 	}
 
 	return opts, nil
 }
 
-// WriteHelp는 표준 사용법 및 단축키 안내를 출력합니다.
+// WriteHelp는 표준 Long Option 사용법 및 TUI 단축키 안내를 출력 대상 w에 기록합니다.
 func WriteHelp(w io.Writer) {
 	fmt.Fprintf(w, `사용법: %s [OPTIONS]
 

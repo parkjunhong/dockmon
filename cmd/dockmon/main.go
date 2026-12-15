@@ -1,14 +1,59 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : dockmon CLI 진입점, 시그널 컨텍스트 관리 및 실행 모드 분기
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
+// Package main은 dockmon CLI 진입점, Long Option 전용 인자 파싱 및 실행 모드 분기를 제공합니다.
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/parkjunhong/dockmon/internal/config"
 )
 
+// FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
+const FileVersion = "2026.12.15.2"
+
 const exitNotImplemented = 2
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
+func (e *exitError) Unwrap() error {
+	return e.err
+}
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	return 1
+}
 
 func defaultIsTTY() bool {
 	inInfo, errIn := os.Stdin.Stat()
@@ -26,24 +71,31 @@ func debugLog(w io.Writer, enabled bool, format string, args ...any) {
 	fmt.Fprintf(w, "[DEBUG] "+format+"\n", args...)
 }
 
-func run(argv []string, stdout, stderr io.Writer, isTTY func() bool) int {
+func run(ctx context.Context, argv []string, stdout, stderr io.Writer, isTTY func() bool) error {
+	if err := ctx.Err(); err != nil {
+		return &exitError{code: 1, err: fmt.Errorf("실행이 취소되었습니다: %w", err)}
+	}
+
 	opts, err := ParseArgs(argv)
 	if err != nil {
 		fmt.Fprintf(stderr, "[ERROR] %s\n도움말을 보려면 '%s --help'를 실행하세요.\n", err.Error(), config.AppName)
-		return 1
+		return &exitError{code: 1, err: err}
 	}
 
 	if opts.Help {
 		WriteHelp(stdout)
-		return 0
+		return nil
 	}
 
 	if opts.Version {
 		fmt.Fprintln(stdout, FormatVersionTitle())
-		return 0
+		return nil
 	}
 
 	cfgMgr := config.NewManager(opts.ConfigPath)
+	if loadErr := cfgMgr.LastLoadError(); loadErr != nil {
+		debugLog(stderr, opts.Verbose, "config load fallback to defaults: %v", loadErr)
+	}
 	gen := cfgMgr.General()
 
 	effBridgePort := gen.ClipboardBridgePort
@@ -87,30 +139,33 @@ func run(argv []string, stdout, stderr io.Writer, isTTY func() bool) int {
 		}
 		debugLog(stderr, opts.Verbose, "clipboard-bridge target port=%d socket=%s", effBridgePort, sockPath)
 		fmt.Fprintln(stderr, "[INFO] --clipboard-bridge 모드는 Phase 5(internal/clipboard)에서 구현 예정입니다.")
-		return exitNotImplemented
+		return &exitError{code: exitNotImplemented, err: errors.New("--clipboard-bridge mode not implemented yet")}
 	}
 
 	if opts.SetupSSHBridge {
 		debugLog(stderr, opts.Verbose, "setup-ssh-bridge target port=%d", effBridgePort)
 		fmt.Fprintln(stderr, "[INFO] --setup-ssh-bridge 모드는 Phase 5(internal/clipboard)에서 구현 예정입니다.")
-		return exitNotImplemented
+		return &exitError{code: exitNotImplemented, err: errors.New("--setup-ssh-bridge mode not implemented yet")}
 	}
 
 	if opts.Once {
 		debugLog(stderr, opts.Verbose, "once mode format=%s", opts.Format)
 		fmt.Fprintln(stderr, "[INFO] --once 모드는 Phase 1(internal/docker)에서 구현 예정입니다.")
-		return exitNotImplemented
+		return &exitError{code: exitNotImplemented, err: errors.New("--once mode not implemented yet")}
 	}
 
 	if isTTY == nil || !isTTY() {
 		fmt.Fprintln(stderr, "[ERROR] 대화형 터미널(TTY)이 아닙니다. 비대화형 환경에서는 '--once' 옵션을 사용하세요.")
-		return 1
+		return &exitError{code: 1, err: ErrNotTTY}
 	}
 
 	fmt.Fprintln(stderr, "[INFO] 대화형 TUI 대시보드는 Phase 2(internal/ui, internal/app)에서 구현 예정입니다.")
-	return exitNotImplemented
+	return &exitError{code: exitNotImplemented, err: errors.New("interactive TUI mode not implemented yet")}
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, defaultIsTTY))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, defaultIsTTY)
+	stop()
+	os.Exit(exitCode(err))
 }
