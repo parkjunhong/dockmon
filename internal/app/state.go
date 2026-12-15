@@ -15,11 +15,12 @@ package app
 import (
 	"time"
 
+	"github.com/parkjunhong/dockmon/internal/input"
 	"github.com/parkjunhong/dockmon/internal/ui"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.2"
+const FileVersion = "2026.12.15.3"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -27,6 +28,7 @@ const (
 	PanelImages     = "images"
 	PanelBridges    = "bridges"
 	PanelDetail     = "detail"
+	PanelTerminal   = "terminal"
 )
 
 // TableState는 단일 테이블 패널의 선택 행, 세로/가로 스크롤 및 정렬 상태를 보관합니다.
@@ -106,19 +108,26 @@ func (m *ModalSlot) CloseAll() {
 
 // State는 TUI 메인 이벤트 루프 단일 고루틴이 소유하는 화면 상호작용 상태입니다.
 type State struct {
-	ActiveFocus    string
-	TopActiveTab   string
-	Containers     TableState
-	Images         TableState
-	Bridges        TableState
-	DetailScrollY  int
-	ImageTreeMode  bool
-	CollapsedRepos map[string]bool
-	ResizeMode     bool
-	StatusNote     string
-	StatusExpires  time.Time
-	LastHits       ui.HitAreas
-	Modal          ModalSlot
+	ActiveFocus            string
+	TopActiveTab           string
+	Containers             TableState
+	Images                 TableState
+	Bridges                TableState
+	DetailScrollY          int
+	ImageTreeMode          bool
+	CollapsedRepos         map[string]bool
+	ResizeMode             bool
+	StatusNote             string
+	StatusExpires          time.Time
+	LastHits               ui.HitAreas
+	Modal                  ModalSlot
+	TerminalOpen           bool
+	Hover                  input.HoverTarget
+	Drag                   *input.DragState
+	PendingSelection       *input.SelectionRange
+	ContextAllowFullScreen bool
+	PrevLeftMouseDown      bool
+	LastCopiedText         string
 }
 
 // NewState는 기본 포커스([1] CONTAINERS)와 이미지 트리 모드가 활성화된 초기 상태를 반환합니다.
@@ -167,6 +176,8 @@ func (s *State) FocusPanel(panel string) {
 		s.ActiveFocus = PanelBridges
 	case PanelDetail:
 		s.ActiveFocus = PanelDetail
+	case PanelTerminal:
+		s.ActiveFocus = PanelTerminal
 	}
 }
 
