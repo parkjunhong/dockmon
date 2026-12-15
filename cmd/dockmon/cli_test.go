@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parkjunhong/dockmon/internal/clipboard"
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/network"
@@ -205,7 +206,7 @@ func TestRunRejectsShortFlagNonTTYAndCanceledContext(t *testing.T) {
 	}
 }
 
-func TestRunVerboseAndPhaseStubs(t *testing.T) {
+func TestRunVerboseBridgeSetupAndTUIWithDA2(t *testing.T) {
 	t.Parallel()
 
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
@@ -213,50 +214,77 @@ func TestRunVerboseAndPhaseStubs(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	cases := []struct {
-		name     string
-		argv     []string
-		tty      bool
-		wantCode int
-		wantErr  string
-	}{
-		{"clipboard-bridge", []string{"--config", cfgPath, "--clipboard-bridge", "--verbose"}, false, exitNotImplemented, "theme=classic"},
-		{"setup-ssh-bridge", []string{"--config", cfgPath, "--setup-ssh-bridge", "--verbose"}, false, exitNotImplemented, "Phase 5"},
-	}
-
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var out, errBuf bytes.Buffer
-			err := run(context.Background(), tc.argv, &out, &errBuf, func() bool { return tc.tty })
-			if exitCode(err) != tc.wantCode {
-				t.Fatalf("exit code = %d, want %d (stderr=%q)", exitCode(err), tc.wantCode, errBuf.String())
-			}
-			if out.Len() != 0 {
-				t.Errorf("stdout should stay clean, got %q", out.String())
-			}
-			if !strings.Contains(errBuf.String(), tc.wantErr) {
-				t.Errorf("stderr = %q, want substring %q", errBuf.String(), tc.wantErr)
-			}
-		})
-	}
-
-	// 대화형 TTY 모드에서는 runTUI가 정상 호출되어 종료 코드 0을 반환해야 함
-	var tuiCalled bool
+	// 1) --clipboard-bridge 실제 핸들러 연동 검증
+	var bridgeCalled bool
 	var out, errBuf bytes.Buffer
+	err := runWithDeps(
+		context.Background(),
+		[]string{"--config", cfgPath, "--clipboard-bridge", "--bridge-port", "24999", "--verbose"},
+		&out,
+		&errBuf,
+		runtimeDeps{
+			isTTY: func() bool { return false },
+			runBridge: func(_ context.Context, opts clipboard.BridgeServerOptions) error {
+				bridgeCalled = true
+				if opts.TCPPort != 24999 {
+					t.Errorf("bridge port = %d, want 24999", opts.TCPPort)
+				}
+				return nil
+			},
+		},
+	)
+	if exitCode(err) != 0 || !bridgeCalled {
+		t.Fatalf("--clipboard-bridge exit=%d called=%v err=%v", exitCode(err), bridgeCalled, err)
+	}
+	if !strings.Contains(errBuf.String(), "theme=classic") {
+		t.Errorf("verbose stderr missing theme=classic: %q", errBuf.String())
+	}
+
+	// 2) --setup-ssh-bridge 실제 핸들러 연동 검증
+	var setupCalled bool
+	out.Reset()
+	errBuf.Reset()
+	err = runWithDeps(
+		context.Background(),
+		[]string{"--config", cfgPath, "--setup-ssh-bridge", "--bridge-port", "24998", "--verbose"},
+		&out,
+		&errBuf,
+		runtimeDeps{
+			isTTY: func() bool { return false },
+			setupSSHBridge: func(_ context.Context, opts clipboard.SetupOptions) error {
+				setupCalled = true
+				if opts.Port != 24998 {
+					t.Errorf("setup port = %d, want 24998", opts.Port)
+				}
+				return nil
+			},
+		},
+	)
+	if exitCode(err) != 0 || !setupCalled {
+		t.Fatalf("--setup-ssh-bridge exit=%d called=%v err=%v", exitCode(err), setupCalled, err)
+	}
+
+	// 3) 대화형 TTY 모드에서는 DA2 1회 판별 및 runTUI가 정상 호출되어 종료 코드 0을 반환해야 함
+	var tuiCalled bool
+	out.Reset()
+	errBuf.Reset()
+	vteUnsupported := false
 	deps := runtimeDeps{
 		isTTY:       func() bool { return true },
 		isStderrTTY: func() bool { return false },
-		runTUI: func(_ context.Context, cfgMgr *config.Manager, _ docker.CollectorOptions, intervalSec float64) error {
+		detectDA2:   func(time.Duration) *bool { return &vteUnsupported },
+		runTUI: func(_ context.Context, cfgMgr *config.Manager, _ docker.CollectorOptions, intervalSec float64, bridgePort int, _ string, osc52 *bool) error {
 			tuiCalled = true
 			if cfgMgr.General().Theme != config.ThemeClassic || intervalSec != 2.0 {
 				t.Errorf("unexpected TUI config: theme=%q interval=%v", cfgMgr.General().Theme, intervalSec)
 			}
+			if bridgePort != config.DefaultClipboardBridgePort || osc52 == nil || *osc52 {
+				t.Errorf("unexpected bridgePort=%d osc52=%v", bridgePort, osc52)
+			}
 			return nil
 		},
 	}
-	err := runWithDeps(context.Background(), []string{"--config", cfgPath}, &out, &errBuf, deps)
+	err = runWithDeps(context.Background(), []string{"--config", cfgPath}, &out, &errBuf, deps)
 	if exitCode(err) != 0 || !tuiCalled {
 		t.Fatalf("TUI mode exit=%d called=%v err=%v", exitCode(err), tuiCalled, err)
 	}

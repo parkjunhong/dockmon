@@ -22,14 +22,13 @@ import (
 	"time"
 
 	"github.com/parkjunhong/dockmon/internal/app"
+	"github.com/parkjunhong/dockmon/internal/clipboard"
 	"github.com/parkjunhong/dockmon/internal/config"
 	"github.com/parkjunhong/dockmon/internal/docker"
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.6"
-
-const exitNotImplemented = 2
+const FileVersion = "2026.12.15.7"
 
 type exitError struct {
 	code int
@@ -59,16 +58,22 @@ func exitCode(err error) int {
 }
 
 type runtimeDeps struct {
-	isTTY       func() bool
-	isStderrTTY func() bool
-	collectOnce func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error)
-	runTUI      func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64) error
+	isTTY          func() bool
+	isStderrTTY    func() bool
+	detectDA2      func(timeout time.Duration) *bool
+	collectOnce    func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error)
+	runBridge      func(ctx context.Context, opts clipboard.BridgeServerOptions) error
+	setupSSHBridge func(ctx context.Context, opts clipboard.SetupOptions) error
+	runTUI         func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64, bridgePort int, bridgeSock string, osc52Supported *bool) error
 }
 
 func defaultRuntimeDeps() runtimeDeps {
 	return runtimeDeps{
-		isTTY:       defaultIsTTY,
-		isStderrTTY: isStderrTTY,
+		isTTY:          defaultIsTTY,
+		isStderrTTY:    isStderrTTY,
+		detectDA2:      clipboard.DetectTerminalOSC52Support,
+		runBridge:      clipboard.RunBridgeServer,
+		setupSSHBridge: clipboard.SetupLocalSSHBridge,
 		collectOnce: func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error) {
 			collector, err := docker.NewCollector(ctx, opts)
 			if err != nil {
@@ -76,17 +81,20 @@ func defaultRuntimeDeps() runtimeDeps {
 			}
 			return collector.CollectOnce(ctx), nil
 		},
-		runTUI: func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64) error {
+		runTUI: func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64, bridgePort int, bridgeSock string, osc52Supported *bool) error {
 			collector, err := docker.NewCollector(ctx, collectorOpts)
 			if err != nil {
 				return err
 			}
 			store := docker.NewDataStore(collector, intervalSec)
 			application, err := app.NewApp(app.Options{
-				Store:         store,
-				ConfigManager: cfgMgr,
-				VersionTitle:  FormatVersionTitle(),
-				ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
+				Store:            store,
+				ConfigManager:    cfgMgr,
+				VersionTitle:     FormatVersionTitle(),
+				ShortTitle:       fmt.Sprintf("%s %s", config.AppName, Version),
+				OSC52Supported:   osc52Supported,
+				BridgePort:       bridgePort,
+				BridgeSocketPath: bridgeSock,
 			})
 			if err != nil {
 				return err
@@ -180,20 +188,42 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		effBridgePort,
 	)
 
+	sockPath := config.ExpandPath(opts.BridgeSocket)
+	if sockPath == "" {
+		sockPath = config.ResolveClipboardBridgeSocketPath()
+	}
+
 	if opts.ClipboardBridge {
-		sockPath := config.ExpandPath(opts.BridgeSocket)
-		if sockPath == "" {
-			sockPath = config.ResolveClipboardBridgeSocketPath()
-		}
 		debugLog(stderr, opts.Verbose, "clipboard-bridge target port=%d socket=%s", effBridgePort, sockPath)
-		fmt.Fprintln(stderr, "[INFO] --clipboard-bridge 모드는 Phase 5(internal/clipboard)에서 구현 예정입니다.")
-		return &exitError{code: exitNotImplemented, err: errors.New("--clipboard-bridge mode not implemented yet")}
+		if deps.runBridge == nil {
+			return &exitError{code: 1, err: errors.New("클립보드 브릿지 실행기가 초기화되지 않았습니다")}
+		}
+		if err := deps.runBridge(ctx, clipboard.BridgeServerOptions{
+			TCPPort:    effBridgePort,
+			SocketPath: sockPath,
+			LogWriter:  stderr,
+		}); err != nil {
+			fmt.Fprintf(stderr, "[ERROR] 클립보드 브릿지 실행 실패: %v\n", err)
+			return &exitError{code: 1, err: err}
+		}
+		return nil
 	}
 
 	if opts.SetupSSHBridge {
 		debugLog(stderr, opts.Verbose, "setup-ssh-bridge target port=%d", effBridgePort)
-		fmt.Fprintln(stderr, "[INFO] --setup-ssh-bridge 모드는 Phase 5(internal/clipboard)에서 구현 예정입니다.")
-		return &exitError{code: exitNotImplemented, err: errors.New("--setup-ssh-bridge mode not implemented yet")}
+		if deps.setupSSHBridge == nil {
+			return &exitError{code: 1, err: errors.New("SSH 브릿지 설정기가 초기화되지 않았습니다")}
+		}
+		if err := deps.setupSSHBridge(ctx, clipboard.SetupOptions{
+			Port:          effBridgePort,
+			EnableSystemd: true,
+			Stdout:        stdout,
+			Stderr:        stderr,
+		}); err != nil {
+			fmt.Fprintf(stderr, "[ERROR] SSH 클립보드 브릿지 설정 실패: %v\n", err)
+			return &exitError{code: 1, err: err}
+		}
+		return nil
 	}
 
 	registry := docker.NewContainerRegistry(config.ResolveRegistryPath(opts.ConfigPath), 60*time.Second)
@@ -239,7 +269,12 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	if deps.runTUI == nil {
 		return &exitError{code: 1, err: errors.New("TUI 실행기가 초기화되지 않았습니다")}
 	}
-	if err := deps.runTUI(ctx, cfgMgr, collectorOpts, effInterval); err != nil {
+	var osc52Supported *bool
+	if deps.detectDA2 != nil {
+		osc52Supported = deps.detectDA2(clipboard.DefaultDA2Timeout)
+		debugLog(stderr, opts.Verbose, "DA2 osc52_supported=%v", osc52Supported)
+	}
+	if err := deps.runTUI(ctx, cfgMgr, collectorOpts, effInterval, effBridgePort, sockPath, osc52Supported); err != nil {
 		fmt.Fprintf(stderr, "[ERROR] TUI 실행 중 오류가 발생했습니다: %v\n", err)
 		return &exitError{code: 1, err: err}
 	}
