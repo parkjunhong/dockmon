@@ -222,7 +222,6 @@ func TestRunVerboseAndPhaseStubs(t *testing.T) {
 	}{
 		{"clipboard-bridge", []string{"--config", cfgPath, "--clipboard-bridge", "--verbose"}, false, exitNotImplemented, "theme=classic"},
 		{"setup-ssh-bridge", []string{"--config", cfgPath, "--setup-ssh-bridge", "--verbose"}, false, exitNotImplemented, "Phase 5"},
-		{"tui with tty", []string{"--config", cfgPath}, true, exitNotImplemented, "Phase 2"},
 	}
 
 	for _, tc := range cases {
@@ -241,6 +240,25 @@ func TestRunVerboseAndPhaseStubs(t *testing.T) {
 				t.Errorf("stderr = %q, want substring %q", errBuf.String(), tc.wantErr)
 			}
 		})
+	}
+
+	// 대화형 TTY 모드에서는 runTUI가 정상 호출되어 종료 코드 0을 반환해야 함
+	var tuiCalled bool
+	var out, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		isTTY:       func() bool { return true },
+		isStderrTTY: func() bool { return false },
+		runTUI: func(_ context.Context, cfgMgr *config.Manager, _ docker.CollectorOptions, intervalSec float64) error {
+			tuiCalled = true
+			if cfgMgr.General().Theme != config.ThemeClassic || intervalSec != 2.0 {
+				t.Errorf("unexpected TUI config: theme=%q interval=%v", cfgMgr.General().Theme, intervalSec)
+			}
+			return nil
+		},
+	}
+	err := runWithDeps(context.Background(), []string{"--config", cfgPath}, &out, &errBuf, deps)
+	if exitCode(err) != 0 || !tuiCalled {
+		t.Fatalf("TUI mode exit=%d called=%v err=%v", exitCode(err), tuiCalled, err)
 	}
 }
 
