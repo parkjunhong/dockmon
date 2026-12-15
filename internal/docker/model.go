@@ -23,7 +23,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.1"
+const FileVersion = "2026.12.15.2"
 
 // Docker 데몬 연결 및 API 호출 중 반환되는 센티넬 오류입니다.
 var (

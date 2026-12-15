@@ -1,6 +1,6 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : dockmon TUI 대시보드 상태 모델 및 포커스·정렬·스크롤 제어기
+// @title : dockmon TUI 대시보드 상태 모델, 활성 모달 관리 및 포커스 제어기
 // @license : Apache License 2.0
 // @since : 2026-12-15
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
@@ -9,7 +9,7 @@
 // =======================================
 
 // Package app은 dockmon TUI의 메인 이벤트 루프, 패널 포커스·선택 상태 관리,
-// 키보드/마우스 입력 라우팅, DataStore 구독 및 시그널 안전 종료를 조율합니다.
+// 10종 모달 라우팅, 비동기 Docker 제어 액션 및 시그널 안전 종료를 조율합니다.
 package app
 
 import (
@@ -19,7 +19,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.1"
+const FileVersion = "2026.12.15.2"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -67,6 +67,43 @@ func (ts *TableState) ClampSelection(count int) {
 	}
 }
 
+// ModalSlot은 현재 화면 위에 표시 중인 단일 활성 모달을 보유합니다.
+type ModalSlot struct {
+	Inspect  *ui.InspectModal
+	Confirm  *ui.ConfirmActionModal
+	Sudo     *ui.SudoPasswordModal
+	Columns  *ui.ColumnConfigModal
+	Settings *ui.GeneralSettingsModal
+	Bridge   *ui.BridgeFormModal
+	Pull     *ui.ImagePullModal
+	Context  *ui.ContextMenuModal
+	Stream   *ui.StreamModal
+}
+
+// Active는 현재 열려 있는 모달이 있는지 반환합니다.
+func (m *ModalSlot) Active() bool {
+	return m.Inspect != nil ||
+		m.Confirm != nil ||
+		m.Sudo != nil ||
+		m.Columns != nil ||
+		m.Settings != nil ||
+		m.Bridge != nil ||
+		m.Pull != nil ||
+		m.Context != nil ||
+		m.Stream != nil
+}
+
+// CloseAll은 열려 있는 모든 모달의 리소스(스트림 컨텍스트·sudo 비밀번호 버퍼)를 안전하게 정리하고 닫습니다.
+func (m *ModalSlot) CloseAll() {
+	if m.Stream != nil {
+		m.Stream.Close()
+	}
+	if m.Sudo != nil {
+		m.Sudo.ClearPassword()
+	}
+	*m = ModalSlot{}
+}
+
 // State는 TUI 메인 이벤트 루프 단일 고루틴이 소유하는 화면 상호작용 상태입니다.
 type State struct {
 	ActiveFocus    string
@@ -81,6 +118,7 @@ type State struct {
 	StatusNote     string
 	StatusExpires  time.Time
 	LastHits       ui.HitAreas
+	Modal          ModalSlot
 }
 
 // NewState는 기본 포커스([1] CONTAINERS)와 이미지 트리 모드가 활성화된 초기 상태를 반환합니다.
