@@ -23,25 +23,29 @@ import (
 	"sync"
 )
 
-type fileSignature struct {
-	mtimeNS int64
-	size    int64
-	inode   uint64
+// FileSignature는 파일 변경 감지를 위한 (수정시각 ns, 크기, inode) 스냅샷입니다.
+type FileSignature struct {
+	MtimeNS int64
+	Size    int64
+	Inode   uint64
 }
 
-func readFileSignature(path string) *fileSignature {
+// ReadFileSignature는 path의 현재 FileSignature를 조회하여 반환합니다.
+// 파일이 존재하지 않거나 stat에 실패하면 nil을 반환합니다.
+func ReadFileSignature(path string) *FileSignature {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil
 	}
-	return &fileSignature{
-		mtimeNS: fi.ModTime().UnixNano(),
-		size:    fi.Size(),
-		inode:   fileInode(fi),
+	return &FileSignature{
+		MtimeNS: fi.ModTime().UnixNano(),
+		Size:    fi.Size(),
+		Inode:   fileInode(fi),
 	}
 }
 
-func signaturesEqual(a, b *fileSignature) bool {
+// SignaturesEqual은 두 FileSignature 포인터가 동일한 파일 상태를 가리키는지 비교합니다.
+func SignaturesEqual(a, b *FileSignature) bool {
 	if a == nil && b == nil {
 		return true
 	}
@@ -60,7 +64,7 @@ type Manager struct {
 	configPath  string
 	general     GeneralConfig
 	tables      map[string][]ColumnSpec
-	lastSig     *fileSignature
+	lastSig     *FileSignature
 	lastLoadErr error
 }
 
@@ -137,7 +141,7 @@ func (m *Manager) Load() error {
 }
 
 func (m *Manager) loadLocked() error {
-	sig := readFileSignature(m.configPath)
+	sig := ReadFileSignature(m.configPath)
 	if sig == nil {
 		m.lastSig = nil
 		return nil
@@ -187,8 +191,8 @@ func (m *Manager) ReloadIfChanged() (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	sig := readFileSignature(m.configPath)
-	if signaturesEqual(sig, m.lastSig) {
+	sig := ReadFileSignature(m.configPath)
+	if SignaturesEqual(sig, m.lastSig) {
 		return false, nil
 	}
 	if sig == nil {
@@ -238,11 +242,11 @@ func (m *Manager) Save() error {
 		return fmt.Errorf("설정 JSON 직렬화 실패: %w", err)
 	}
 
-	return withFileLock(m.configPath, func() error {
-		if err := atomicWriteFile0600(m.configPath, buf.Bytes()); err != nil {
+	return WithFileLock(m.configPath, func() error {
+		if err := AtomicWriteFile0600(m.configPath, buf.Bytes()); err != nil {
 			return err
 		}
-		m.lastSig = readFileSignature(m.configPath)
+		m.lastSig = ReadFileSignature(m.configPath)
 		return nil
 	})
 }
@@ -581,7 +585,9 @@ func cloneColumns(src []ColumnSpec) []ColumnSpec {
 	return dst
 }
 
-func atomicWriteFile0600(targetPath string, content []byte) (retErr error) {
+// AtomicWriteFile0600은 targetPath와 같은 디렉토리에 0600 권한 임시 파일을 작성·동기화한 뒤
+// os.Rename으로 원자 교체합니다. 실패 시 생성된 임시 파일을 안전하게 정리합니다.
+func AtomicWriteFile0600(targetPath string, content []byte) (retErr error) {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("설정 디렉토리 생성 실패 (%s): %w", dir, err)
