@@ -1,7 +1,18 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : dockmon 설정 패키지(v1 호환·원자적 저장·핫리로드·동시성) 단위 테스트
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
 package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +30,9 @@ func TestNewManagerDefaultsWhenFileMissing(t *testing.T) {
 
 	if mgr.ConfigPath() != cfgPath {
 		t.Fatalf("ConfigPath() = %q, want %q", mgr.ConfigPath(), cfgPath)
+	}
+	if err := mgr.LastLoadError(); err != nil {
+		t.Fatalf("LastLoadError() = %v, want nil when file missing", err)
 	}
 
 	got := mgr.General()
@@ -119,7 +133,6 @@ func TestLoadV1CompatibilityAndMigrations(t *testing.T) {
 		t.Errorf("Theme = %q, want default %q", gen.Theme, DefaultTheme)
 	}
 
-	// images: SIZE -> DISK_USAGE 별칭 마이그레이션 및 max_width 미지정 시 기본값 적용 검증
 	imgCols := mgr.AllColumns(TableImages)
 	if len(imgCols) != 6 {
 		t.Fatalf("images column count = %d, want 6", len(imgCols))
@@ -136,12 +149,10 @@ func TestLoadV1CompatibilityAndMigrations(t *testing.T) {
 	if imgCols[0].MaxWidth != 13 {
 		t.Errorf("migrated max_width = %d, want default 13", imgCols[0].MaxWidth)
 	}
-	// REPOSITORY: max_width(10) < min_width(20) -> max_width=20 클램핑 확인
 	if imgCols[1].Key != "REPOSITORY" || imgCols[1].MaxWidth != 20 {
 		t.Errorf("imgCols[1] = %+v, want REPOSITORY with MaxWidth=20", imgCols[1])
 	}
 
-	// containers: 누락된 기본 컬럼 중 visible=true 컬럼이 합쳐져 visible이 먼저 정렬되어야 함
 	cCols := mgr.AllColumns(TableContainers)
 	if len(cCols) != 11 {
 		t.Fatalf("containers column count = %d, want 11", len(cCols))
@@ -263,7 +274,6 @@ func TestSavePermissionsRoundTripAndHotReload(t *testing.T) {
 		t.Errorf("version = %v, want %d", parsed["version"], SchemaVersion)
 	}
 
-	// 별도 인스턴스로 로드 후 미변경 확인
 	mgr2 := NewManager(cfgPath)
 	if mgr2.General() != mgr1.General() {
 		t.Fatalf("roundtrip mismatch: got %+v, want %+v", mgr2.General(), mgr1.General())
@@ -273,7 +283,6 @@ func TestSavePermissionsRoundTripAndHotReload(t *testing.T) {
 		t.Fatalf("ReloadIfChanged() = (%v, %v), want (false, nil)", changed, err)
 	}
 
-	// mgr1이 설정 변경 후 저장 -> mgr2에서 핫리로드 감지
 	time.Sleep(15 * time.Millisecond)
 	mgr1.UpdateGeneral(func(g *GeneralConfig) {
 		g.RefreshIntervalSec = 5.0
@@ -292,20 +301,32 @@ func TestSavePermissionsRoundTripAndHotReload(t *testing.T) {
 	}
 }
 
-func TestCorruptedConfigReturnsErrorOnExplicitLoad(t *testing.T) {
+func TestCorruptedAndNullConfigErrors(t *testing.T) {
 	t.Parallel()
 
-	cfgPath := filepath.Join(t.TempDir(), "broken.json")
-	if err := os.WriteFile(cfgPath, []byte("{not-json"), 0o600); err != nil {
+	brokenPath := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(brokenPath, []byte("{not-json"), 0o600); err != nil {
 		t.Fatalf("write broken json: %v", err)
 	}
 
-	mgr := NewManager(cfgPath)
+	mgr := NewManager(brokenPath)
 	if mgr.General() != DefaultGeneralConfig() {
 		t.Fatalf("NewManager should keep defaults on broken JSON")
 	}
+	if mgr.LastLoadError() == nil {
+		t.Fatalf("LastLoadError() expected non-nil on broken JSON")
+	}
 	if err := mgr.Load(); err == nil {
 		t.Fatalf("explicit Load() on broken JSON expected error, got nil")
+	}
+
+	nullPath := filepath.Join(t.TempDir(), "null.json")
+	if err := os.WriteFile(nullPath, []byte("null"), 0o600); err != nil {
+		t.Fatalf("write null json: %v", err)
+	}
+	nullMgr := NewManager(nullPath)
+	if !errors.Is(nullMgr.LastLoadError(), ErrInvalidConfigFormat) {
+		t.Fatalf("LastLoadError() = %v, want ErrInvalidConfigFormat", nullMgr.LastLoadError())
 	}
 }
 
@@ -330,9 +351,15 @@ func TestConcurrentSaveAndReloadRace(t *testing.T) {
 				if err := mgr.Save(); err != nil {
 					t.Errorf("concurrent Save() error: %v", err)
 				}
-				_, _ = mgr.ReloadIfChanged()
-				_ = mgr.VisibleColumns(TableContainers)
-				_ = mgr.General()
+				if _, err := mgr.ReloadIfChanged(); err != nil {
+					t.Errorf("concurrent ReloadIfChanged() error: %v", err)
+				}
+				if len(mgr.VisibleColumns(TableContainers)) == 0 {
+					t.Errorf("VisibleColumns returned empty slice")
+				}
+				if mgr.General().MouseScrollLines < MinMouseScrollLines {
+					t.Errorf("MouseScrollLines out of range")
+				}
 			}
 		}(i)
 	}

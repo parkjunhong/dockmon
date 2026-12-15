@@ -1,3 +1,13 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : dockmon 설정 매니저(v1 호환 로드, 0600 원자적 저장, mtime 핫리로드)
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
 package config
 
 import (
@@ -41,18 +51,21 @@ func signaturesEqual(a, b *fileSignature) bool {
 	return *a == *b
 }
 
-// Manager는 config.json의 로드, v1 마이그레이션, 원자적 저장(0600),
-// 다중 인스턴스 mtime 핫리로드를 스레드 안전하게 관리합니다.
+// Manager는 config.json의 로드, v1 마이그레이션, 0600 권한 원자적 저장,
+// 다중 인스턴스 mtime 핫리로드를 관리합니다.
+// 불변식: 모든 테이블은 항상 최소 1개 이상의 표시 컬럼을 유지하며,
+// 내부 상태는 sync.RWMutex로 보호되고 저장 시 프로세스 간 flock을 사용해 goroutine-safe 합니다.
 type Manager struct {
-	mu         sync.RWMutex
-	configPath string
-	general    GeneralConfig
-	tables     map[string][]ColumnSpec
-	lastSig    *fileSignature
+	mu          sync.RWMutex
+	configPath  string
+	general     GeneralConfig
+	tables      map[string][]ColumnSpec
+	lastSig     *fileSignature
+	lastLoadErr error
 }
 
-// NewManager는 지정한 경로(비어 있으면 XDG 기본 경로)로 Manager를 생성하고 즉시 로드합니다.
-// 설정 파일이 없거나 손상된 경우에도 기본값으로 안전하게 초기화됩니다.
+// NewManager는 지정한 configPath(비어 있으면 XDG 기본 경로)로 Manager를 생성하고 초기 로드를 수행합니다.
+// 설정 파일이 없거나 손상된 경우에도 기본값으로 안전하게 초기화되며, 초기 로드 실패 원인은 LastLoadError로 조회할 수 있습니다.
 func NewManager(configPath string) *Manager {
 	resolved := ExpandPath(configPath)
 	if resolved == "" {
@@ -67,32 +80,40 @@ func NewManager(configPath string) *Manager {
 			TableBridges:    DefaultBridgeColumns(),
 		},
 	}
-	_ = m.Load()
+	m.lastLoadErr = m.Load()
 	return m
 }
 
-// ConfigPath는 관리 중인 config.json 경로를 반환합니다.
+// ConfigPath는 Manager가 관리하는 config.json의 절대 또는 확장된 경로를 반환합니다.
 func (m *Manager) ConfigPath() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.configPath
 }
 
-// General은 현재 일반 설정의 복사본을 반환합니다.
+// LastLoadError는 가장 최근 Load 호출에서 발생한 오류를 반환합니다(정상 로드 또는 미존재 시 nil).
+func (m *Manager) LastLoadError() error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastLoadErr
+}
+
+// General은 현재 일반 설정의 값 복사본을 반환합니다.
 func (m *Manager) General() GeneralConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.general
 }
 
-// SetGeneral은 일반 설정을 유효 범위로 정규화하여 반영합니다.
+// SetGeneral은 전달된 cfg를 허용 범위로 정규화하여 일반 설정에 반영합니다.
 func (m *Manager) SetGeneral(cfg GeneralConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.general = sanitizeGeneralConfig(cfg)
 }
 
-// UpdateGeneral은 락 보호 하에 일반 설정을 수정하고 유효 범위로 정규화합니다.
+// UpdateGeneral은 락 보호 하에 fn으로 일반 설정을 수정한 뒤 허용 범위로 정규화합니다.
+// fn이 nil이면 아무 작업도 수행하지 않습니다.
 func (m *Manager) UpdateGeneral(fn func(*GeneralConfig)) {
 	if fn == nil {
 		return
@@ -105,11 +126,14 @@ func (m *Manager) UpdateGeneral(fn func(*GeneralConfig)) {
 }
 
 // Load는 디스크의 config.json을 읽어 메모리 상태를 갱신합니다.
-// 파일이 존재하지 않으면 오류 없이 기본 상태를 유지합니다.
+// 파일이 존재하지 않으면 오류 없이 기본 상태를 유지하고 nil을 반환합니다.
+// 파일 읽기 실패, JSON 구문 오류, 또는 최상위 구조가 객체가 아닐 때(ErrInvalidConfigFormat) 오류를 반환합니다.
 func (m *Manager) Load() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.loadLocked()
+	err := m.loadLocked()
+	m.lastLoadErr = err
+	return err
 }
 
 func (m *Manager) loadLocked() error {
@@ -125,15 +149,15 @@ func (m *Manager) loadLocked() error {
 			m.lastSig = nil
 			return nil
 		}
-		return err
+		return fmt.Errorf("설정 파일 읽기 실패 (%s): %w", m.configPath, err)
 	}
 
 	var root map[string]json.RawMessage
-	if err := json.Unmarshal(rawBytes, &root); err != nil || root == nil {
-		if err != nil {
-			return err
-		}
-		return errors.New("config root must be a JSON object")
+	if err := json.Unmarshal(rawBytes, &root); err != nil {
+		return fmt.Errorf("설정 파일 JSON 파싱 실패 (%s): %w", m.configPath, err)
+	}
+	if root == nil {
+		return fmt.Errorf("설정 파일 형식 오류 (%s): %w", m.configPath, ErrInvalidConfigFormat)
 	}
 
 	m.lastSig = sig
@@ -157,7 +181,8 @@ func (m *Manager) loadLocked() error {
 	return nil
 }
 
-// ReloadIfChanged는 다른 인스턴스가 디스크의 config.json을 변경한 경우 재로드합니다.
+// ReloadIfChanged는 디스크의 config.json 시그니처(mtime, 크기, inode)가 변경되었을 때만 재로드합니다.
+// 재로드가 수행되었으면 true를 반환하며, 파일 미변경 또는 삭제 시 (false, nil)을 반환합니다.
 func (m *Manager) ReloadIfChanged() (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -171,8 +196,10 @@ func (m *Manager) ReloadIfChanged() (bool, error) {
 		return false, nil
 	}
 	if err := m.loadLocked(); err != nil {
+		m.lastLoadErr = err
 		return false, err
 	}
+	m.lastLoadErr = nil
 	return true, nil
 }
 
@@ -186,7 +213,8 @@ type persistedConfig struct {
 	Tables  map[string]persistedTable `json:"tables"`
 }
 
-// Save는 현재 설정을 프로세스 간 flock 보호 및 0600 임시 파일 원자 교체로 저장합니다.
+// Save는 현재 설정을 프로세스 간 flock 보호 하에 0600 임시 파일로 작성한 뒤 원자적으로 교체 저장합니다.
+// JSON 인코딩, 디렉토리 생성, 파일 쓰기 또는 원자적 교체 중 실패 시 래핑된 오류를 반환합니다.
 func (m *Manager) Save() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -207,20 +235,20 @@ func (m *Manager) Save() error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(payload); err != nil {
-		return err
+		return fmt.Errorf("설정 JSON 직렬화 실패: %w", err)
 	}
 
-	err := withFileLock(m.configPath, func() error {
+	return withFileLock(m.configPath, func() error {
 		if err := atomicWriteFile0600(m.configPath, buf.Bytes()); err != nil {
 			return err
 		}
 		m.lastSig = readFileSignature(m.configPath)
 		return nil
 	})
-	return err
 }
 
-// VisibleColumns는 지정 테이블에서 표시 활성화된 컬럼을 Order 순으로 반환합니다.
+// VisibleColumns는 지정한 tableName에서 표시 활성화된 컬럼의 복사본을 Order 순으로 반환합니다.
+// 모든 컬럼이 숨김 상태인 경우 첫 번째 컬럼을 표시로 보정하여 반환합니다.
 func (m *Manager) VisibleColumns(tableName string) []ColumnSpec {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -242,14 +270,14 @@ func (m *Manager) VisibleColumns(tableName string) []ColumnSpec {
 	return visible
 }
 
-// AllColumns는 지정 테이블의 전체 컬럼 복사본을 반환합니다.
+// AllColumns는 지정한 tableName의 전체 컬럼 정의 복사본을 반환합니다.
 func (m *Manager) AllColumns(tableName string) []ColumnSpec {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return cloneColumns(m.tables[tableName])
 }
 
-// SetColumns는 지정 테이블의 컬럼 구성을 정규화하여 교체합니다.
+// SetColumns는 지정한 tableName의 컬럼 구성을 복사하고 최소 1개 표시 및 순서(1..N)를 정규화하여 교체합니다.
 func (m *Manager) SetColumns(tableName string, columns []ColumnSpec) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -260,7 +288,7 @@ func (m *Manager) SetColumns(tableName string, columns []ColumnSpec) {
 	m.tables[tableName] = cloned
 }
 
-// ResetTable은 지정 테이블의 컬럼 구성을 기본값으로 초기화합니다.
+// ResetTable은 지정한 tableName의 컬럼 구성을 기본값으로 초기화하고 새 복사본을 반환합니다.
 func (m *Manager) ResetTable(tableName string) []ColumnSpec {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -553,43 +581,51 @@ func cloneColumns(src []ColumnSpec) []ColumnSpec {
 	return dst
 }
 
-func atomicWriteFile0600(targetPath string, content []byte) error {
+func atomicWriteFile0600(targetPath string, content []byte) (retErr error) {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return fmt.Errorf("설정 디렉토리 생성 실패 (%s): %w", dir, err)
 	}
 
 	tmp, err := os.CreateTemp(dir, fmt.Sprintf(".%s.*.tmp", filepath.Base(targetPath)))
 	if err != nil {
-		return err
+		return fmt.Errorf("임시 설정 파일 생성 실패 (%s): %w", dir, err)
 	}
 	tmpPath := tmp.Name()
-	cleanup := true
+	closed := false
+	committed := false
 	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+		if !closed {
+			if closeErr := tmp.Close(); closeErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("임시 설정 파일 닫기 실패 (%s): %w", tmpPath, closeErr))
+			}
+		}
+		if !committed {
+			if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				retErr = errors.Join(retErr, fmt.Errorf("임시 설정 파일 정리 실패 (%s): %w", tmpPath, rmErr))
+			}
 		}
 	}()
 
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
+		return fmt.Errorf("임시 설정 파일 권한(0600) 설정 실패 (%s): %w", tmpPath, err)
 	}
 	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
+		return fmt.Errorf("임시 설정 파일 쓰기 실패 (%s): %w", tmpPath, err)
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+		return fmt.Errorf("임시 설정 파일 동기화 실패 (%s): %w", tmpPath, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		closed = true
+		return fmt.Errorf("임시 설정 파일 닫기 실패 (%s): %w", tmpPath, err)
 	}
+	closed = true
+
 	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
+		return fmt.Errorf("설정 파일 원자적 교체 실패 (%s): %w", targetPath, err)
 	}
-	cleanup = false
+	committed = true
 	return nil
 }
 
