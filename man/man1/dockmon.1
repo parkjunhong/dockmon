@@ -1,0 +1,184 @@
+.TH DOCKMON 1 "2026-12-15" "dockmon v2.0.0 (2026.12.15.8)" "User Commands"
+.SH NAME
+dockmon \- real-time Docker container, image, and bridge network TUI monitor with BSP embedded terminal
+.SH SYNOPSIS
+.B dockmon
+[\fB\-\-once\fR]
+[\fB\-\-format\fR \fItable|json\fR]
+[\fB\-\-interval\fR \fISEC\fR]
+[\fB\-\-mouse\-scroll\-lines\fR \fIN\fR]
+[\fB\-\-config\fR \fIPATH\fR]
+[\fB\-\-running\-only\fR]
+[\fB\-\-no\-dangling\-images\fR]
+[\fB\-\-clipboard\-bridge\fR]
+[\fB\-\-bridge\-port\fR \fIPORT\fR]
+[\fB\-\-bridge\-socket\fR \fIPATH\fR]
+[\fB\-\-setup\-ssh\-bridge\fR]
+[\fB\-\-verbose\fR]
+[\fB\-\-version\fR]
+[\fB\-\-help\fR]
+.SH DESCRIPTION
+.B dockmon
+is a zero-dependency static Go (\fBCGO_ENABLED=0\fR) terminal UI for monitoring
+and controlling Docker containers, images, and bridge networks in real time.
+It communicates directly with the Docker Engine API over the Rootful
+(\fI/var/run/docker.sock\fR) or Rootless (\fI$XDG_RUNTIME_DIR/docker.sock\fR)
+Unix socket, subscribes to live \fI/events\fR updates, tracks \fBsystemd\fR
+and \fBdocker compose\fR launch metadata, and measures per-bridge RX/TX traffic
+via \fI/proc/net/dev\fR.
+.PP
+All CLI flags strictly follow the \fBLong Option only\fR convention; single-dash
+short options (such as \fB\-h\fR or \fB\-v\fR) are intentionally rejected.
+.SH KEY FEATURES
+.IP \(bu 2
+\fB5-Panel Responsive TrueColor TUI\fR: \fB[1] CONTAINERS\fR, \fB[2] IMAGES\fR
+(repository tree view), \fB[3] BRIDGE NETWORKS\fR, \fB[4] NETWORK DETAIL\fR, and
+collapsible \fB[5] TERMINAL\fR with 4 themes (\fItokyo\-night\fR,
+\fIcatppuccin\-mocha\fR, \fIhigh\-contrast\fR, \fIclassic\fR) and automatic
+16/256-color fallback.
+.IP \(bu 2
+\fB10 Interactive Modals\fR: Inspect (and unified Issues/Help), Confirm Action/Quit,
+masked Sudo Password, htop-style Column Config (\fBF2/c\fR), General Settings
+(\fBF3/o\fR), Bridge CRUD Form, Image Pull with live layer progress, Context Menu,
+and live ANSI Log Stream (\fBL/l\fR) with automatic container reconnect.
+.IP \(bu 2
+\fBTerminator-Style BSP Terminal ([5])\fR: Native Go VT100/ANSI emulator
+(24-bit TrueColor, full-width CJK, alternate screen for \fBvim\fR/\fBhtop\fR,
+1,000-line scrollback), \fB$SHELL\fR PTY (login shell \fB\-l\fR on macOS),
+horizontal/vertical splits, spatial focus navigation, and drag-and-drop docking.
+.IP \(bu 2
+\fBWrite-Only SSH Clipboard Bridge (DOCKMON1)\fR: Pure Go X11 (\fBxgb\fR) +
+OS CLI local writer, \fBControlMaster auto\fR + \fBMatch !exec\fR warning-free
+multi-tab forwarding, \fBDA2\fR (\fB61/65\fR) OSC 52 detection, and full-width
+borderless \fBCopyBufferView\fR (\fBF9\fR).
+.SH OPTIONS
+.TP
+.B \-\-help
+Show usage instructions and exit.
+.TP
+.B \-\-version
+Print version, build date, and commit hash and exit.
+.TP
+.B \-\-once
+Run a single non-interactive snapshot collection (with TTY stderr spinner) and
+exit.
+.TP
+.BI \-\-format " table|json"
+Output format for \fB\-\-once\fR mode (default: \fItable\fR).
+.TP
+.BI \-\-interval " SEC"
+Refresh interval in seconds between \fB0.5\fR and \fB60.0\fR (default: \fB1.0\fR).
+.TP
+.BI \-\-mouse\-scroll\-lines " N"
+Mouse wheel scroll lines per tick between \fB1\fR and \fB20\fR (default: \fB3\fR).
+.TP
+.BI \-\-config " PATH"
+Path to the JSON configuration file (default: \fI~/.config/dockmon/config.json\fR).
+.TP
+.B \-\-running\-only
+Show only running containers (override \fIshow_all_containers\fR).
+.TP
+.B \-\-no\-dangling\-images
+Hide untagged dangling images (override \fIshow_all_images\fR).
+.TP
+.B \-\-clipboard\-bridge
+Run the Write-Only \fBDOCKMON1\fR clipboard bridge daemon on the local desktop host.
+.TP
+.BI \-\-bridge\-port " PORT"
+Loopback TCP port (\fI127.0.0.1:PORT\fR) for the clipboard bridge (default:
+\fB24891\fR; \fB0\fR disables TCP).
+.TP
+.BI \-\-bridge\-socket " PATH"
+Unix domain socket path (\fB0600\fR) for the clipboard bridge.
+.TP
+.B \-\-setup\-ssh\-bridge
+Configure \fI~/.ssh/config\fR (\fB0600\fR) with warning-free \fBControlMaster\fR
+and \fBRemoteForward\fR plus a \fBsystemd \-\-user\fR bridge service on Linux.
+.TP
+.B \-\-verbose
+Print diagnostic logs to \fIstderr\fR without polluting \fIstdout\fR or TUI.
+.SH KEYBINDINGS
+Korean 2-bulsik Jamo inputs are automatically normalized to English shortcuts
+in all non-text-input dashboard and modal contexts.
+.SS Navigation & Layout
+.TP
+.B Tab / Shift+Tab / 1\-5
+Cycle or jump directly to panels \fB[1]\fR through \fB[5]\fR.
+.TP
+.B Up / Down / PgUp / PgDn / Home / End
+Navigate rows or scroll panel details.
+.TP
+.B [ / ]
+Scroll wide tables horizontally.
+.TP
+.B Shift+Arrows / Ctrl+Left,Right / w
+Resize split ratios interactively and persist them to \fIconfig.json\fR.
+.TP
+.B F2 / c
+Open htop-style column visibility and ordering modal.
+.TP
+.B F3 / o
+Open general settings and theme selector modal.
+.TP
+.B F5 / Space / + / \-
+Force refresh, toggle pause (or expand/collapse image group), adjust interval.
+.TP
+.B q / Ctrl+C
+Open quit confirmation modal (\fBq\fR) or force quit (\fBCtrl+C\fR on dashboard).
+.SS Docker Controls
+.TP
+.B Enter
+Open Inspect modal for the selected container, image, or bridge network.
+.TP
+.B S / R / D / X / L  (in [1] CONTAINERS)
+Start, Restart, Down/Forget, Stop, or follow live ANSI Logs (\fBL\fR).
+.TP
+.B P / D / t  (in [2] IMAGES)
+Pull image (\fBP\fR), Delete unused image (\fBD\fR), toggle Tree/Flat view (\fBt\fR).
+.TP
+.B N / E / D  (in [3] BRIDGE NETWORKS)
+Create (\fBN\fR), Edit with alias/IP preservation (\fBE\fR), or Delete (\fBD\fR) bridge.
+.SS Embedded Terminal ([5]) & Clipboard
+.TP
+.B F4
+Show or hide \fB[5] TERMINAL\fR (keeps active shells alive while hidden).
+.TP
+.B F6 / F7 / F8 / Shift+Alt+Arrows / Ctrl+]
+Split horizontally (\fBF6\fR), split vertically (\fBF7\fR), cycle focus (\fBF8\fR),
+move focus spatially, or return to the dashboard (\fBCtrl+]\fR).
+.TP
+.B y / F9 / Ctrl+Left-Drag
+Copy focused item (\fBy\fR), open full-width borderless \fBCopyBufferView\fR (\fBF9\fR),
+or drag-select text within any panel (\fB[1]\fR\-\fB[5]\fR) to copy or safely paste into \fB[5.x]\fR.
+.SH FILES
+.TP
+.I ~/.config/dockmon/config.json
+Persistent user settings, theme, split ratios, and per-table column configuration (\fB0600\fR).
+.TP
+.I ~/.config/dockmon/registry.json
+Persistent compose/systemd launch metadata for stopped or removed containers (\fB0600\fR).
+.TP
+.I ~/.ssh/config
+Updated atomically (\fB0600\fR) with the \fBdockmon-ssh-clipboard\fR marker block by \fB\-\-setup\-ssh\-bridge\fR.
+.SH EXAMPLES
+.EX
+# Launch interactive TrueColor TUI
+dockmon
+
+# Capture a single JSON snapshot for scripting
+dockmon \-\-once \-\-format json
+
+# Configure local desktop PC for warning-free remote SSH copy
+dockmon \-\-setup\-ssh\-bridge
+.EE
+.SH COMPLETION
+Source \fIcompletions/dockmon.completion\fR in your Bash profile for Long Option
+tab completion.
+.SH SEE ALSO
+.BR dockmon.conf (5),
+.BR docker (1),
+.BR ssh_config (5)
+.SH REPORTING BUGS
+Report issues at \fIhttps://github.com/parkjunhong/dockmon/issues\fR.
+.SH AUTHOR
+Park Jun-Hong <parkjunhong77@gmail.com>
