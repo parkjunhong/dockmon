@@ -24,7 +24,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.1"
+const FileVersion = "2026.12.15.2"
 
 // DOCKMON1 Write-Only 바이너리 프로토콜 및 타임아웃 계층 상수입니다.
 const (
