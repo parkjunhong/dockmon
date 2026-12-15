@@ -30,8 +30,9 @@ func fileInode(fi os.FileInfo) uint64 {
 	return 0
 }
 
-// withFileLock은 전용 .lock 파일(0600)에 flock 배타 락을 획득한 상태에서 fn을 실행합니다.
-func withFileLock(targetPath string, fn func() error) (retErr error) {
+// WithFileLock은 전용 .lock 파일(0600)에 flock 배타 락을 획득한 상태에서 fn을 실행합니다.
+// 디렉토리 생성, 권한 보정, 락 해제 및 파일 닫기 오류를 래핑하여 반환합니다.
+func WithFileLock(targetPath string, fn func() error) (retErr error) {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("설정 디렉토리 생성 실패 (%s): %w", dir, err)
