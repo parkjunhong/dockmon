@@ -1,0 +1,96 @@
+.TH DOCKMON.CONF 5 "2026-12-15" "dockmon v2.0.0 (2026.12.15.8)" "File Formats"
+.SH NAME
+dockmon.conf \- JSON configuration file format for dockmon
+.SH SYNOPSIS
+.I ~/.config/dockmon/config.json
+.SH DESCRIPTION
+.B dockmon
+stores user preferences, split ratios, clipboard bridge behavior, color theme,
+and per-table column layouts in a JSON file. The schema is 100% backward
+compatible with Python \fBdockmon v1.1.0\fR and supports multi-instance
+\fBmtime\fR hot-reload and atomic \fB0600\fR persistence with file locking.
+.SH LOCATION
+By default, configuration is read from \fI~/.config/dockmon/config.json\fR
+(or \fI$XDG_CONFIG_HOME/dockmon/config.json\fR when set). An explicit path can
+be passed via \fBdockmon \-\-config PATH\fR.
+.SH FORMAT
+The top-level JSON object contains:
+.TP
+.B version
+Integer schema version (currently \fB1\fR).
+.TP
+.B general
+Object containing global runtime and UI preferences:
+.RS
+.TP
+.B refresh_interval_sec
+Float (\fB0.5\fR\-\fB60.0\fR, default \fB1.0\fR). Polling/reconciliation interval.
+.TP
+.B mouse_scroll_lines
+Integer (\fB1\fR\-\fB20\fR, default \fB3\fR). Rows scrolled per wheel tick.
+.TP
+.B show_all_containers
+Boolean (default \fBtrue\fR). Include stopped/virtual-down containers.
+.TP
+.B show_all_images
+Boolean (default \fBtrue\fR). Include untagged dangling images.
+.TP
+.B split_ratio_vertical
+Float (\fB0.25\fR\-\fB0.80\fR, default \fB0.56\fR). Top panel height ratio.
+.TP
+.B split_ratio_horizontal
+Float (\fB0.25\fR\-\fB0.75\fR, default \fB0.46\fR). Bottom-left bridge list width ratio.
+.TP
+.B split_ratio_terminal
+Float (\fB0.35\fR\-\fB0.80\fR, default \fB0.58\fR). Left dashboard width ratio when \fB[5] TERMINAL\fR is open.
+.TP
+.B terminal_min_cols
+Integer (\fB0\fR or \fB80\fR\-\fB300\fR, default \fB140\fR). Minimum terminal width to display \fB[5]\fR; \fB0\fR disables the threshold.
+.TP
+.B osc52_copy_popup
+String (\fBauto\fR | \fBoff\fR | \fBon\fR, default \fBauto\fR). Controls whether \fBCopyBufferView\fR opens automatically after OSC 52 copy based on \fBDA2\fR (\fB61/65\fR) detection.
+.TP
+.B clipboard_bridge_port
+Integer (\fB0\fR or \fB1024\fR\-\fB65535\fR, default \fB24891\fR). Loopback TCP port for the \fBDOCKMON1\fR bridge.
+.TP
+.B drag_select_action
+String (\fBmenu\fR | \fBauto_copy\fR, default \fBmenu\fR). Action upon releasing \fBCtrl+Left-Drag\fR selection.
+.TP
+.B theme
+String (\fBtokyo\-night\fR | \fBcatppuccin\-mocha\fR | \fBhigh\-contrast\fR | \fBclassic\fR, default \fBtokyo\-night\fR). TrueColor UI theme preset.
+.RE
+.TP
+.B columns
+Object mapping table names (\fBcontainers\fR, \fBimages\fR, \fBbridges\fR) to
+ordered arrays of \fB{"key": "...", "visible": true|false}\fR entries.
+.SH EXAMPLE
+.EX
+{
+  "version": 1,
+  "general": {
+    "refresh_interval_sec": 1.0,
+    "mouse_scroll_lines": 3,
+    "show_all_containers": true,
+    "show_all_images": true,
+    "split_ratio_vertical": 0.56,
+    "split_ratio_horizontal": 0.46,
+    "split_ratio_terminal": 0.58,
+    "terminal_min_cols": 140,
+    "osc52_copy_popup": "auto",
+    "clipboard_bridge_port": 24891,
+    "drag_select_action": "menu",
+    "theme": "tokyo-night"
+  },
+  "columns": {
+    "containers": [
+      { "key": "NAMES", "visible": true },
+      { "key": "STATUS", "visible": true },
+      { "key": "IMAGE", "visible": true }
+    ]
+  }
+}
+.EE
+.SH SEE ALSO
+.BR dockmon (1)
+.SH AUTHOR
+Park Jun-Hong <parkjunhong77@gmail.com>
