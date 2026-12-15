@@ -26,12 +26,12 @@
 - [x] `internal/app/`: 이벤트 루프, Dirty-flag 렌더링, 정렬/횡스크롤/행 선택
 
 ## Phase 3: 모달 시스템 10종 및 Docker 제어 액션
-- [ ] `InspectModal` + 통합 `Issues` 안내 모달(모든 환경 통일)
-- [ ] `ConfirmActionModal` / `ConfirmQuitModal` / `SudoPasswordModal`(마스킹 입력)
-- [ ] `CommandStreamModal` / `ContainerLogModal`: `docker logs -f` ANSI 스트리밍·자동 재연결 + `docker pull` 실시간 진행률 바 (모달 좌측 경계 엄수)
-- [ ] `ImagePullModal` (마우스·커서 편집, `docker pull` 접두어 제거, `:sha256-` 경고, 실패 더미 정리)
-- [ ] `BridgeFormModal`, `ColumnConfigModal`(`F2/c`), `GeneralSettingsModal`(`F3/o`, 테마 포함), `ContextMenuModal`
-- [ ] 컨테이너 `[S/s]`, `[R/r]`, `[D/d]`, `[X/x]` 제어 액션 연동
+- [x] `InspectModal` + 통합 `Issues` 안내 모달(모든 환경 통일)
+- [x] `ConfirmActionModal` / `ConfirmQuitModal` / `SudoPasswordModal`(마스킹 입력)
+- [x] `CommandStreamModal` / `ContainerLogModal`: `docker logs -f` ANSI 스트리밍·자동 재연결 + `docker pull` 실시간 진행률 바 (모달 좌측 경계 엄수)
+- [x] `ImagePullModal` (마우스·커서 편집, `docker pull` 접두어 제거, `:sha256-` 경고, 실패 더미 정리)
+- [x] `BridgeFormModal`, `ColumnConfigModal`(`F2/c`), `GeneralSettingsModal`(`F3/o`, 테마 포함), `ContextMenuModal`
+- [x] 컨테이너 `[S/s]`, `[R/r]`, `[D/d]`, `[X/x]` 제어 액션 연동
 
 ## Phase 4: BSP 분할 내부 터미널 (`[5] TERMINAL`) 및 정밀 마우스 UX
 - [ ] `internal/terminal/`: `creack/pty` + 네이티브 VT100 파서(`vim`/`htop`/256·TrueColor/대체 화면) + `$SHELL`(macOS `-l`) + `exit` 즉시 닫기

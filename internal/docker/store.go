@@ -111,6 +111,11 @@ func (s *DataStore) Snapshot() MonitorSnapshot {
 	return s.snapshot
 }
 
+// Collector는 내부 Docker Collector 인스턴스를 반환합니다.
+func (s *DataStore) Collector() *Collector {
+	return s.collector
+}
+
 // EventsLive는 Docker /events 실시간 스트림이 현재 정상 연결되어 있는지 반환합니다.
 func (s *DataStore) EventsLive() bool {
 	return s.eventsLive.Load()
