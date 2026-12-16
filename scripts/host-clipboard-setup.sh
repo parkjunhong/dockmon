@@ -8,7 +8,7 @@
 # @installation :
 # 1. 로컬 데스크톱 PC에서 직접 실행하거나 `sciectl` post-install 훅으로 실행하십시오.
 # =======================================
-readonly SCRIPT_FILE_VERSION="2026.12.15.8"
+readonly SCRIPT_FILE_VERSION="2026.12.16.2"
 
 set -euo pipefail
 

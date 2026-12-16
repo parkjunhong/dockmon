@@ -263,8 +263,35 @@ func TestSetupLocalSSHBridgeIdempotentAndSystemdUnit(t *testing.T) {
 	if strings.Count(cfgText, SSHConfigMarkerStart) != 1 {
 		t.Errorf("expected exactly 1 marker block after idempotent re-run, got:\n%s", cfgText)
 	}
-	if !strings.Contains(cfgText, "ControlMaster auto") || !strings.Contains(cfgText, "!exec \"ssh -F /dev/null -O check") {
-		t.Errorf("ssh config missing ControlMaster / Match !exec:\n%s", cfgText)
+	wantMatch := "Match !user git !host github.com,*.github.com,gitlab.com,*.gitlab.com,bitbucket.org"
+	if !strings.Contains(cfgText, wantMatch) {
+		t.Errorf("ssh config missing Match !user git rule:\n%s", cfgText)
+	}
+	if strings.Contains(cfgText, "!gitlab.*") {
+		t.Errorf("ssh config should not contain legacy !gitlab.* exclusion:\n%s", cfgText)
+	}
+	if !strings.Contains(cfgText, "ControlMaster auto") || !strings.Contains(cfgText, wantMatch+` !exec "ssh -F /dev/null -O check`) {
+		t.Errorf("ssh config missing ControlMaster / Match !user git !exec:\n%s", cfgText)
+	}
+
+	// 구버전 !gitlab.* 마커 블록이 이미 존재할 때 멱등 마이그레이션 검증
+	legacyCfg := strings.Join([]string{
+		"Host myserver",
+		"    User admin",
+		"",
+		SSHConfigMarkerStart,
+		"Host * !github.com !*.github.com !gitlab.com !*.gitlab.com !gitlab.* !bitbucket.org",
+		"    ControlMaster auto",
+		"    ControlPath ~/.ssh/cm-%C",
+		"    ControlPersist 60s",
+		`Match host *,!github.com,!*.github.com,!gitlab.com,!*.gitlab.com,!gitlab.*,!bitbucket.org !exec "ssh -F /dev/null -O check -S ~/.ssh/cm-%C %h >/dev/null 2>&1"`,
+		"    RemoteForward 127.0.0.1:24891 127.0.0.1:24891",
+		SSHConfigMarkerEnd,
+		"",
+	}, "\n")
+	migrated := MergeSSHConfigBlock(legacyCfg, 24891)
+	if strings.Contains(migrated, "!gitlab.*") || !strings.Contains(migrated, wantMatch) || !strings.Contains(migrated, "Host myserver") {
+		t.Errorf("legacy block migration failed:\n%s", migrated)
 	}
 	cfgInfo, err := os.Stat(sshCfgPath)
 	if err != nil || cfgInfo.Mode().Perm() != 0o600 {

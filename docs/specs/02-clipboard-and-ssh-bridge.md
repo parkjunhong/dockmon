@@ -69,15 +69,15 @@ flowchart LR
 
 - **실전 장애 사례**:
   - 단순 `RemoteForward 127.0.0.1:24891`만 설정하면, 동일 서버에 `#1`, `#2` 탭을 열 때 `#2`에서 `Warning: remote port forwarding failed for listen port 24891`이 발생하고, 이후 `#1`을 닫으면 `#2`의 포워딩이 완전히 소실되어 `[OSC52]`로 추락함.
-  - 또한 Git 호스트(`github.com`, `gitlab.*`)에 `RemoteForward`가 적용되면 `git push/fetch` 시 경고 발생.
+  - 또한 Git 작업 계정(`git@...`) 및 SaaS Git 호스트(`github.com`, `gitlab.com`, `bitbucket.org`)에 `RemoteForward`가 적용되면 `git push/fetch` 시 경고 발생. 단, `!gitlab.*` 전면 차단 대신 `Match !user git`을 사용해 사내 GitLab 서버의 관리자 SSH 접속(`ymtech@gitlab.example.com` 등)에서는 클립보드 브릿지가 정상 동작하도록 지원.
 - **확정된 무경고 `~/.ssh/config` 마커 블록 (`0600` 원자적 저장)**:
   ```sshconfig
   # >>> sciectl:tool:dockmon-ssh-clipboard >>>
-  Host * !github.com !*.github.com !gitlab.com !*.gitlab.com !gitlab.* !bitbucket.org
+  Match !user git !host github.com,*.github.com,gitlab.com,*.gitlab.com,bitbucket.org
       ControlMaster auto
       ControlPath ~/.ssh/cm-%C
       ControlPersist 60s
-  Match host *,!github.com,!*.github.com,!gitlab.com,!*.gitlab.com,!gitlab.*,!bitbucket.org !exec "ssh -F /dev/null -O check -S ~/.ssh/cm-%C %h >/dev/null 2>&1"
+  Match !user git !host github.com,*.github.com,gitlab.com,*.gitlab.com,bitbucket.org !exec "ssh -F /dev/null -O check -S ~/.ssh/cm-%C %h >/dev/null 2>&1"
       RemoteForward 127.0.0.1:24891 127.0.0.1:24891
   # <<< sciectl:tool:dockmon-ssh-clipboard <<<
   ```
