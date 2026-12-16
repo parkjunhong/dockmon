@@ -43,18 +43,20 @@ type SetupOptions struct {
 	RunCommand        func(ctx context.Context, name string, args ...string) error
 }
 
-// BuildSSHConfigBlock은 다중 탭 무경고 ControlMaster + Match !exec RemoteForward 블록을 생성합니다.
+// BuildSSHConfigBlock은 다중 탭 무경고 ControlMaster + Match !user git !exec RemoteForward 블록을 생성합니다.
+// !gitlab.* 호스트 전면 차단 대신 !user git 기준으로 필터링하여 git@gitlab.* 경고는 0건으로 유지하면서
+// 사내 GitLab 서버 관리자 SSH 접속(ymtech@gitlab.example.com 등)에서도 클립보드 브릿지를 지원합니다.
 func BuildSSHConfigBlock(port int) []string {
 	if port <= 0 {
 		port = config.DefaultClipboardBridgePort
 	}
 	return []string{
 		SSHConfigMarkerStart,
-		"Host * !github.com !*.github.com !gitlab.com !*.gitlab.com !gitlab.* !bitbucket.org",
+		"Match !user git !host github.com,*.github.com,gitlab.com,*.gitlab.com,bitbucket.org",
 		"    ControlMaster auto",
 		"    ControlPath ~/.ssh/cm-%C",
 		"    ControlPersist 60s",
-		`Match host *,!github.com,!*.github.com,!gitlab.com,!*.gitlab.com,!gitlab.*,!bitbucket.org !exec "ssh -F /dev/null -O check -S ~/.ssh/cm-%C %h >/dev/null 2>&1"`,
+		`Match !user git !host github.com,*.github.com,gitlab.com,*.gitlab.com,bitbucket.org !exec "ssh -F /dev/null -O check -S ~/.ssh/cm-%C %h >/dev/null 2>&1"`,
 		fmt.Sprintf("    RemoteForward 127.0.0.1:%d 127.0.0.1:%d", port, port),
 		SSHConfigMarkerEnd,
 	}
