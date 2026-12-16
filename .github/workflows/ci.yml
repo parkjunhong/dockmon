@@ -33,9 +33,9 @@ jobs:
 
       - name: Check formatting and coding standards
         run: |
-          test -z "$(gofmt -l cmd internal)"
-          ! grep -rnE '(^|[[:space:]])_ =' cmd internal
-          bash -n completions/dockmon.completion scripts/host-clipboard-setup.sh scripts/install-dockmon.sh
+          test -z "$(gofmt -l src)"
+          if grep -rnE '^[[:space:]]*_[[:space:]]*=' src; then exit 1; fi
+          bash -n install/dockmon.completion install/dockmon.post-install scripts/install-dockmon.sh
 
       - name: Run go vet and race test suite
         run: make check

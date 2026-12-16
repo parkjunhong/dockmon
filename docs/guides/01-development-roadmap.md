@@ -7,7 +7,7 @@
 ## Phase 0: 프로젝트 부트스트랩 및 기반 인프라
 - [x] `go mod init github.com/parkjunhong/dockmon` (최소 `go 1.23`, 로컬 `go 1.27.4` 검증)
 - [x] `Makefile` 작성 (`build`, `test`, `race`, `vet`, `cross-build`, `clean`)
-- [x] `cmd/dockmon/main.go`: Long Option 전용 CLI 파서 (`--help`, `--version`, `--once`, `--interval`, `--config`, `--clipboard-bridge`, `--bridge-port`, `--bridge-socket`, `--setup-ssh-bridge`, `--verbose` + `--mouse-scroll-lines`, `--running-only`, `--no-dangling-images`, `--format`)
+- [x] `src/cmd/dockmon/main.go`: Long Option 전용 CLI 파서 (`--help`, `--version`, `--once`, `--interval`, `--config`, `--clipboard-bridge`, `--bridge-port`, `--bridge-socket`, `--setup-ssh-bridge`, `--verbose` + `--mouse-scroll-lines`, `--running-only`, `--no-dangling-images`, `--format`)
 - [x] `internal/config`: `GeneralConfig`, `ColumnSpec`, `config.json` v1 호환 로더/원자적 저장(`0600`)/mtime 핫리로드 + 단위 테스트
 
 ## Phase 1: Docker Engine API · systemd/compose · 브릿지 네트워크 백엔드
@@ -50,5 +50,5 @@
 - [x] 전체 테스트 스위트 `go test -race -cover ./...` 통과 (9개 패키지)
 - [x] 크로스 컴파일 검증 (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `CGO_ENABLED=0`, `verify-static`)
 - [ ] 실서버 통합 테스트 (Ubuntu 24.04 GNOME Terminal/Terminator, Rocky Linux 9/10, 다중 SSH 탭 1~6 시나리오, `vim` 편집 — 현장 수동 확인 대상)
-- [x] `completions/dockmon.completion`, `man/man1/dockmon.1`, `man/man5/dockmon.conf.5`, `scripts/host-clipboard-setup.sh`, `scripts/install-dockmon.sh` 정비
+- [x] `install/dockmon.completion`, `install/dockmon.post-install`, `man/man1/dockmon.1`, `man/man5/dockmon.conf.5`, `scripts/install-dockmon.sh` 정비 및 플랫폼별 통합 번들(`.tar.gz`) 패키징 전환
 - [x] `.github/workflows/ci.yml` 및 `release.yml` 구축 완료 *(정식 `v2.0.0` 태그 발행은 최종 확인 후 수행)*
