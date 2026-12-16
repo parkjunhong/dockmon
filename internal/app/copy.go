@@ -25,7 +25,7 @@ import (
 )
 
 func (a *App) openCopyView(screen tcell.Screen, title, text string, osc52Sent bool) {
-	a.state.Modal.CloseAll()
+	a.state.Modal.CloseOverlaysKeepStream()
 	a.state.PendingSelection = nil
 	a.state.ContextAllowFullScreen = false
 	a.clearMouseInteraction()
@@ -119,6 +119,9 @@ func (a *App) openCopyViewForFocusedPanel() {
 }
 
 func (a *App) focusedCopyPayload() (string, string) {
+	if a.state.Modal.Stream != nil && a.state.ActiveFocus != PanelTerminal {
+		return a.state.Modal.Stream.Title(), a.state.Modal.Stream.PlainText()
+	}
 	switch a.state.ActiveFocus {
 	case PanelContainers:
 		if a.state.Containers.Selected >= 0 && a.state.Containers.Selected < len(a.containers) {

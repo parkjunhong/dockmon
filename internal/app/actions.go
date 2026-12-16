@@ -313,6 +313,9 @@ func (a *App) openContainerLogs() {
 		return
 	}
 
+	if a.state.ActiveFocus == PanelTerminal {
+		a.state.FocusPanel(a.state.TopActiveTab)
+	}
 	a.state.Modal.CloseAll()
 	streamCtx, cancel := context.WithCancel(a.runCtx)
 	sm := ui.NewStreamModal(
@@ -432,6 +435,9 @@ func (a *App) handleImagePullSubmitted(res ui.ImagePullResult) {
 }
 
 func (a *App) startImagePull(fullRef string) {
+	if a.state.ActiveFocus == PanelTerminal {
+		a.state.FocusPanel(a.state.TopActiveTab)
+	}
 	a.state.Modal.CloseAll()
 	streamCtx, cancel := context.WithCancel(a.runCtx)
 	sm := ui.NewStreamModal(
