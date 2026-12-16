@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.16.1"
+const FileVersion = "2026.12.16.3"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -85,6 +85,12 @@ type ModalSlot struct {
 
 // Active는 현재 열려 있는 모달이 있는지 반환합니다.
 func (m *ModalSlot) Active() bool {
+	return m.HasBlockingOverTerminal() || m.Stream != nil
+}
+
+// HasBlockingOverTerminal은 우측 [5] TERMINAL 상호작용까지 차단해야 하는 상위 모달이 열려 있는지 반환합니다.
+// 좌측 영역 전용 스트림 뷰(Stream)는 [5] TERMINAL과의 병행 작업을 허용하므로 차단 대상으로 보지 않습니다.
+func (m *ModalSlot) HasBlockingOverTerminal() bool {
 	return m.CopyView != nil ||
 		m.Inspect != nil ||
 		m.Confirm != nil ||
@@ -93,8 +99,24 @@ func (m *ModalSlot) Active() bool {
 		m.Settings != nil ||
 		m.Bridge != nil ||
 		m.Pull != nil ||
-		m.Context != nil ||
-		m.Stream != nil
+		m.Context != nil
+}
+
+// CloseStream은 열려 있는 좌측 스트림 뷰의 리소스만 안전하게 정리하고 닫습니다.
+func (m *ModalSlot) CloseStream() {
+	if m.Stream != nil {
+		m.Stream.Close()
+		m.Stream = nil
+	}
+}
+
+// CloseOverlaysKeepStream은 좌측 스트림 뷰(Stream)를 유지한 채 상위 오버레이 모달만 안전하게 닫습니다.
+func (m *ModalSlot) CloseOverlaysKeepStream() {
+	if m.Sudo != nil {
+		m.Sudo.ClearPassword()
+	}
+	stream := m.Stream
+	*m = ModalSlot{Stream: stream}
 }
 
 // CloseAll은 열려 있는 모든 모달의 리소스(스트림 컨텍스트·sudo 비밀번호 버퍼)를 안전하게 정리하고 닫습니다.

@@ -27,6 +27,7 @@ import (
 	"github.com/parkjunhong/dockmon/internal/docker"
 	"github.com/parkjunhong/dockmon/internal/network"
 	"github.com/parkjunhong/dockmon/internal/terminal"
+	"github.com/parkjunhong/dockmon/internal/ui"
 )
 
 func newTestDockerServer(t *testing.T) *httptest.Server {
@@ -533,5 +534,137 @@ func TestAppCtrlCBehaviorAcrossAllStates(t *testing.T) {
 	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
 	if keep || !application.quitRequested {
 		t.Fatalf("expected clean quit after confirming modal (keep=%v quit=%v)", keep, application.quitRequested)
+	}
+}
+
+func TestAppStreamModalParallelTerminalWorkflow(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(160, 34)
+
+	var panes []*terminal.Pane
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.3-dev (test)",
+		ShortTitle:    "dockmon v2.0.3-dev",
+		Screen:        sim,
+		TerminalFactory: func(rows, cols int) (*terminal.Pane, error) {
+			p := terminal.NewStaticPane("bash", rows, cols)
+			panes = append(panes, p)
+			return p, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	application.runCtx = context.Background()
+	application.activeScreen = sim
+
+	// 초기 프레임 렌더로 레이아웃 히트영역 확보
+	application.renderFrame(sim)
+
+	// 1) F4로 [5] 내부 터미널 열기 + 프레임 렌더
+	application.toggleTerminalPane()
+	application.renderFrame(sim)
+	if !application.isTerminalFocused() || len(panes) == 0 {
+		t.Fatalf("expected [5] terminal open and focused")
+	}
+
+	// 2) 좌측 컨테이너 로그 스트림 모달 오픈 -> 좌측 로그 뷰로 포커스 이동 확인
+	streamCtx, cancel := context.WithCancel(context.Background())
+	sm := ui.NewStreamModal("LOGS: alpha", "docker logs -f alpha", cancel, nil)
+	sm.AppendLine("alpha line 1")
+	sm.AppendLine("alpha line 2")
+	application.state.FocusPanel(application.state.TopActiveTab)
+	application.state.Modal.Stream = sm
+	application.renderFrame(sim)
+
+	if application.isTerminalFocused() {
+		t.Fatalf("expected focus on left StreamModal, not terminal")
+	}
+
+	// 3) 로그 뷰 포커스 중 '5' 키 -> 로그 뷰 유지한 채 [5] 포커스 전환
+	keep, _ := application.handleEvent(sim, tcell.NewEventKey(tcell.KeyRune, '5', tcell.ModNone))
+	if !keep || !application.isTerminalFocused() || application.state.Modal.Stream == nil {
+		t.Fatalf("pressing '5' in StreamModal should focus [5] while keeping StreamModal open")
+	}
+
+	// 4) [5] 포커스 중 Ctrl+C -> PTY 전달, 로그 뷰·앱 모두 유지
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Stream == nil {
+		t.Fatalf("Ctrl+C in [5] must not close StreamModal or quit dockmon")
+	}
+
+	// 5) [5] 우클릭 컨텍스트 메뉴 오픈 후 Ctrl+C 취소 -> StreamModal 유지 확인
+	tp := application.state.LastHits.Layout.TerminalPane
+	if tp == nil {
+		t.Fatalf("expected non-nil TerminalPane layout")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventMouse(tp.X+3, tp.Y+3, tcell.ButtonSecondary, tcell.ModNone))
+	if !keep || application.state.Modal.Context == nil || application.state.Modal.Stream == nil {
+		t.Fatalf("right-click on [5] should open terminal Context menu over StreamModal")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.state.Modal.Context != nil || application.state.Modal.Stream == nil {
+		t.Fatalf("canceling terminal Context menu should preserve StreamModal")
+	}
+
+	// 6) Ctrl+] -> 로그 뷰 포커스로 복귀
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlRightSq, 0, tcell.ModCtrl))
+	if !keep || application.isTerminalFocused() || !strings.Contains(application.state.StatusNote, "로그 뷰 포커스로 복귀") {
+		t.Fatalf("Ctrl+] should return focus to log view (note=%q)", application.state.StatusNote)
+	}
+
+	// 7) 로그 뷰 포커스 중 F9 CopyView -> 로그 텍스트 표시 후 닫기 시 StreamModal 유지
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyF9, 0, tcell.ModNone))
+	if !keep || application.state.Modal.CopyView == nil || application.state.Modal.Stream == nil {
+		t.Fatalf("F9 in StreamModal should open CopyView while keeping StreamModal")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if !keep || application.state.Modal.CopyView != nil || application.state.Modal.Stream == nil {
+		t.Fatalf("closing CopyView should preserve StreamModal")
+	}
+
+	// 8) 우측 [5] 좌클릭 -> [5] 포커스, 좌측 로그 영역 좌클릭 -> 로그 뷰 포커스 복귀
+	application.handleEvent(sim, tcell.NewEventMouse(tp.X+4, tp.Y+4, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(tp.X+4, tp.Y+4, tcell.ButtonNone, tcell.ModNone))
+	if !application.isTerminalFocused() {
+		t.Fatalf("clicking [5] should focus terminal while StreamModal is open")
+	}
+	application.handleEvent(sim, tcell.NewEventMouse(5, 5, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(5, 5, tcell.ButtonNone, tcell.ModNone))
+	if application.isTerminalFocused() {
+		t.Fatalf("clicking left area should return focus to StreamModal")
+	}
+
+	// 9) 로그 뷰 포커스 중 Esc -> StreamModal만 안전 종료 (컨텍스트 취소 확인)
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if !keep || application.state.Modal.Stream != nil || streamCtx.Err() == nil {
+		t.Fatalf("Esc on focused StreamModal should close StreamModal and cancel its context")
 	}
 }

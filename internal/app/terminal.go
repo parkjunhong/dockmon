@@ -39,7 +39,7 @@ func (a *App) isTerminalVisible() bool {
 }
 
 func (a *App) isTerminalFocused() bool {
-	return !a.state.Modal.Active() && !a.state.ResizeMode && a.state.ActiveFocus == PanelTerminal && a.isTerminalVisible()
+	return !a.state.Modal.HasBlockingOverTerminal() && !a.state.ResizeMode && a.state.ActiveFocus == PanelTerminal && a.isTerminalVisible()
 }
 
 func (a *App) toggleTerminalPane() {
@@ -140,7 +140,11 @@ func (a *App) handleTerminalKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 	switch act {
 	case input.ActionReturnDashboard:
 		a.state.FocusPanel(a.state.TopActiveTab)
-		a.state.SetStatus("대시보드 포커스로 복귀했습니다.", 2*time.Second)
+		if a.state.Modal.Stream != nil {
+			a.state.SetStatus("로그 뷰 포커스로 복귀했습니다.", 2*time.Second)
+		} else {
+			a.state.SetStatus("대시보드 포커스로 복귀했습니다.", 2*time.Second)
+		}
 		return true
 	case input.ActionToggleTerminal:
 		a.toggleTerminalPane()
@@ -222,6 +226,7 @@ func (a *App) buildMouseGeometry() input.MouseGeometry {
 	geo := input.MouseGeometry{
 		FooterY:      layout.Footer.Y,
 		TooSmall:     layout.TooSmall,
+		LogModalOpen: a.state.Modal.Stream != nil,
 		TopPanel:     toInputRect(layout.TopPanel),
 		BridgeList:   toInputRect(layout.BridgeList),
 		BridgeDetail: toInputRect(layout.BridgeDetail),
@@ -285,6 +290,9 @@ func (a *App) handleMouseEvent(screen tcell.Screen, ev *tcell.EventMouse) bool {
 			a.openTerminalContextMenu(x, y)
 			return true
 		}
+		if a.state.Modal.Stream != nil {
+			return false
+		}
 		a.selectPanelAndRowAt(x, y)
 		a.state.ContextAllowFullScreen = false
 		a.openContextMenu(x, y)
@@ -332,7 +340,7 @@ func (a *App) handleMouseEvent(screen tcell.Screen, ev *tcell.EventMouse) bool {
 }
 
 func (a *App) updateHover(x, y int) bool {
-	if a.state.Drag != nil || a.state.Modal.Active() {
+	if a.state.Drag != nil || a.state.Modal.HasBlockingOverTerminal() {
 		return false
 	}
 	next := input.DetectHover(a.buildMouseGeometry(), x, y)
@@ -385,6 +393,10 @@ func (a *App) tryStartDrag(x, y int, isCtrl bool) bool {
 					return true
 				}
 			}
+		}
+
+		if a.state.Modal.Stream != nil {
+			return false
 		}
 
 		panelInner, panelLabel := a.panelInnerAt(geo, x, y)
@@ -681,7 +693,7 @@ func (a *App) handleSelectionFinished(sel input.SelectionRange, selectedTxt stri
 		Action:  nil,
 	})
 
-	a.state.Modal.CloseAll()
+	a.state.Modal.CloseOverlaysKeepStream()
 	a.state.Modal.Context = ui.NewContextMenuModal(
 		fmt.Sprintf("SELECTION (%s)", summary),
 		items,
@@ -710,7 +722,7 @@ func (a *App) openTerminalContextMenu(x, y int) {
 		{Key: 'd', Label: "[Ctrl+]] Return Dashboard", Enabled: true, Action: func() { a.state.FocusPanel(a.state.TopActiveTab) }},
 		{Key: 'x', Label: "[F4] Hide Terminal (Keep Shell)", Enabled: true, Action: func() { a.toggleTerminalPane() }},
 	}
-	a.state.Modal.CloseAll()
+	a.state.Modal.CloseOverlaysKeepStream()
 	a.state.Modal.Context = ui.NewContextMenuModal(title, items, x, y)
 }
 
@@ -732,7 +744,7 @@ func (a *App) panelInnerAt(geo input.MouseGeometry, x, y int) (input.Rect, strin
 
 func (a *App) buildTerminalRenderOpts() ui.TerminalRenderOpts {
 	opts := ui.TerminalRenderOpts{
-		Focused: a.state.ActiveFocus == PanelTerminal && !a.state.Modal.Active(),
+		Focused: a.state.ActiveFocus == PanelTerminal && !a.state.Modal.HasBlockingOverTerminal(),
 	}
 	if a.state.Drag != nil {
 		if a.state.Drag.Kind == input.DragMoveTerm {
@@ -754,7 +766,7 @@ func (a *App) buildTerminalRenderOpts() ui.TerminalRenderOpts {
 
 func (a *App) buildOverlayState() ui.OverlayState {
 	ov := ui.OverlayState{}
-	if a.state.Modal.Active() {
+	if a.state.Modal.HasBlockingOverTerminal() {
 		// 미니 선택 메뉴가 열려 있을 때는 선택 반전만 유지
 		if a.state.PendingSelection != nil && a.state.PendingSelection.Kind == input.DragPanelSelect {
 			ov.PanelSelection = toPanelSelectionOverlay(*a.state.PendingSelection)

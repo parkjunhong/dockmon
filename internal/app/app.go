@@ -333,11 +333,13 @@ func (a *App) renderFrame(screen tcell.Screen) {
 func (a *App) renderActiveModal(screen tcell.Screen, areaW int) {
 	th := a.renderer.Theme()
 	m := &a.state.Modal
+	if m.Stream != nil {
+		streamFocused := a.state.ActiveFocus != PanelTerminal && !m.HasBlockingOverTerminal()
+		m.Stream.RenderWithFocus(screen, th, areaW, streamFocused, a.isTerminalVisible())
+	}
 	switch {
 	case m.CopyView != nil:
 		m.CopyView.Render(screen, th)
-	case m.Stream != nil:
-		m.Stream.Render(screen, th, areaW)
 	case m.Inspect != nil:
 		m.Inspect.Render(screen, th, areaW)
 	case m.Confirm != nil:
@@ -368,7 +370,7 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 		screen.Sync()
 		return true, true
 	case *tcell.EventKey:
-		if a.state.Modal.Active() {
+		if a.state.Modal.HasBlockingOverTerminal() {
 			if input.IsCtrlC(e) {
 				a.cancelActiveModal()
 				return !a.quitRequested, true
@@ -376,13 +378,21 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 			a.handleModalKey(e)
 			return !a.quitRequested, true
 		}
-		// [5] TERMINAL 포커스 중에는 Ctrl+C도 쉘 SIGINT(0x03)로 전달
+		// [5] TERMINAL 포커스 중에는 좌측 로그/스트림 뷰가 열려 있어도 Ctrl+C 포함 모든 키를 [5]로 전달
 		if a.isTerminalFocused() {
 			return a.handleTerminalKey(screen, e), true
 		}
+		if a.state.Modal.Stream != nil {
+			if input.IsCtrlC(e) {
+				a.state.Modal.CloseStream()
+				return !a.quitRequested, true
+			}
+			a.handleStreamModalKey(e)
+			return !a.quitRequested, true
+		}
 		return a.handleKey(screen, e), true
 	case *tcell.EventMouse:
-		if a.state.Modal.Active() {
+		if a.state.Modal.HasBlockingOverTerminal() {
 			a.handleModalMouse(e)
 			return !a.quitRequested, true
 		}
@@ -394,15 +404,51 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 }
 
 // cancelActiveModal은 모달 활성 상태에서 Ctrl+C가 눌렸을 때 앱을 종료하지 않고
-// Esc와 동일하게 현재 모달(CopyBufferView 마우스 복원 및 선택 상태 포함)만 안전하게 닫습니다.
+// Esc와 동일하게 최상위 모달(CopyBufferView 마우스 복원 및 선택 상태 포함)만 안전하게 닫습니다.
 func (a *App) cancelActiveModal() {
 	if a.state.Modal.CopyView != nil {
 		a.closeCopyView(a.activeScreen)
 		return
 	}
-	a.state.Modal.CloseAll()
-	a.state.PendingSelection = nil
-	a.state.ContextAllowFullScreen = false
+	if a.state.Modal.HasBlockingOverTerminal() {
+		a.state.Modal.CloseOverlaysKeepStream()
+		a.state.PendingSelection = nil
+		a.state.ContextAllowFullScreen = false
+		return
+	}
+	a.state.Modal.CloseStream()
+}
+
+// handleStreamModalKey는 좌측 로그/스트림 뷰에 포커스가 있을 때 키 입력을 처리합니다.
+// 5/F4 키로 로그 뷰를 유지한 채 우측 [5] TERMINAL과 병행 전환할 수 있습니다.
+func (a *App) handleStreamModalKey(ev *tcell.EventKey) {
+	sm := a.state.Modal.Stream
+	if sm == nil || ev == nil {
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyF4:
+		a.toggleTerminalPane()
+		return
+	case tcell.KeyF9:
+		a.openCopyViewForFocusedPanel()
+		return
+	case tcell.KeyRune:
+		if ev.Rune() == '5' && a.isTerminalVisible() {
+			a.state.FocusPanel(PanelTerminal)
+			a.state.SetStatus("내부 터미널 포커스 전환 (로그 창 유지 · Ctrl+]로 로그 복귀)", 3*time.Second)
+			return
+		}
+	}
+	title := sm.Title()
+	keep, wantCopy := sm.HandleKey(ev)
+	if wantCopy {
+		a.copyText(title, sm.PlainText())
+		return
+	}
+	if !keep {
+		a.state.Modal.CloseStream()
+	}
 }
 
 func (a *App) handleModalKey(ev *tcell.EventKey) {
@@ -411,17 +457,6 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 	case m.CopyView != nil:
 		if !m.CopyView.HandleKey(ev) {
 			a.closeCopyView(a.activeScreen)
-		}
-	case m.Stream != nil:
-		title := m.Stream.Title()
-		keep, wantCopy := m.Stream.HandleKey(ev)
-		if wantCopy {
-			txt := m.Stream.PlainText()
-			a.copyText(title, txt)
-			return
-		}
-		if !keep {
-			m.CloseAll()
 		}
 	case m.Inspect != nil:
 		title := m.Inspect.Title
@@ -432,13 +467,13 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 			return
 		}
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 		}
 	case m.Confirm != nil:
 		cb := m.Confirm.OnConfirm
 		keep, confirmed := m.Confirm.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if confirmed && cb != nil {
 				cb()
 			}
@@ -447,7 +482,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 		cb := m.Sudo.OnSubmit
 		keep, pw := m.Sudo.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if len(pw) > 0 && cb != nil {
 				cb(pw)
 			}
@@ -457,7 +492,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 		keep, saved := m.Columns.HandleKey(ev, config.DefaultColumns(tblName))
 		if !keep {
 			cols := m.Columns.Columns
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if saved {
 				a.cfgMgr.SetColumns(tblName, cols)
 				if err := a.cfgMgr.Save(); err != nil {
@@ -470,7 +505,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 	case m.Settings != nil:
 		keep, saved := m.Settings.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if saved != nil {
 				a.cfgMgr.SetGeneral(*saved)
 				applied := a.cfgMgr.General()
@@ -490,7 +525,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 		excludeID := m.Bridge.ExcludeNetID
 		keep, form := m.Bridge.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if form != nil {
 				a.handleBridgeFormSubmitted(isEdit, excludeID, *form)
 			}
@@ -498,7 +533,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 	case m.Pull != nil:
 		keep, res := m.Pull.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if res != nil {
 				a.handleImagePullSubmitted(*res)
 			}
@@ -506,7 +541,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 	case m.Context != nil:
 		keep, act := m.Context.HandleKey(ev)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			a.state.PendingSelection = nil
 			a.state.ContextAllowFullScreen = false
 			if act != nil {
@@ -524,8 +559,6 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 
 	if btn&tcell.WheelUp != 0 {
 		switch {
-		case m.Stream != nil:
-			m.Stream.HandleWheel(-scrollStep)
 		case m.Inspect != nil:
 			m.Inspect.HandleWheel(-scrollStep)
 		case m.Columns != nil:
@@ -539,8 +572,6 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 	}
 	if btn&tcell.WheelDown != 0 {
 		switch {
-		case m.Stream != nil:
-			m.Stream.HandleWheel(scrollStep)
 		case m.Inspect != nil:
 			m.Inspect.HandleWheel(scrollStep)
 		case m.Columns != nil:
@@ -569,7 +600,7 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 		cb := m.Confirm.OnConfirm
 		keep, confirmed := m.Confirm.HandleClick(x, y)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			if confirmed && cb != nil {
 				cb()
 			}
@@ -585,7 +616,7 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 	case m.Context != nil:
 		keep, act := m.Context.HandleClick(x, y)
 		if !keep {
-			m.CloseAll()
+			m.CloseOverlaysKeepStream()
 			a.state.PendingSelection = nil
 			a.state.ContextAllowFullScreen = false
 			if act != nil {
@@ -791,6 +822,19 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 func (a *App) handleNormalLeftClick(x, y int) {
 	hits := a.state.LastHits
 
+	// 좌측 로그/스트림 뷰 오픈 중: 우측 [5] 클릭 시 터미널 포커스 전환, 좌측 클릭 시 로그 뷰 포커스 복귀
+	if a.state.Modal.Stream != nil {
+		if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
+			a.state.FocusPanel(PanelTerminal)
+			if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+				a.terminalWS.SetActive(leaf.PaneID)
+			}
+		} else if a.state.ActiveFocus == PanelTerminal {
+			a.state.FocusPanel(a.state.TopActiveTab)
+		}
+		return
+	}
+
 	// 헤더 타이틀 / Issues 클릭
 	if y == hits.Layout.Header.Y {
 		if hits.IssuesSpan.Contains(x) {
@@ -885,6 +929,16 @@ func (a *App) selectPanelAndRowAt(x, y int) {
 
 func (a *App) handleWheel(x, y, delta int) {
 	hits := a.state.LastHits
+	if a.state.Modal.Stream != nil {
+		if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
+			if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+				leaf.Pane.Emulator().ScrollView(delta)
+			}
+		} else {
+			a.state.Modal.Stream.HandleWheel(delta)
+		}
+		return
+	}
 	switch {
 	case hits.Layout.TopPanel.Contains(x, y):
 		tbl := a.state.ActiveTopTable()

@@ -315,8 +315,14 @@ func (m *StreamModal) PlainText() string {
 	return strings.Join(out, "\n")
 }
 
-// Render는 좌측 대시보드 영역(areaW) 내부에 ANSI 컬러 스트림 모달을 렌더링합니다.
+// Render는 좌측 대시보드 영역(areaW) 내부에 포커스된 ANSI 컬러 스트림 모달을 렌더링합니다.
 func (m *StreamModal) Render(screen tcell.Screen, theme Theme, areaW int) {
+	m.RenderWithFocus(screen, theme, areaW, true, false)
+}
+
+// RenderWithFocus는 좌측 영역(areaW)에 포커스 상태(focused)와 우측 터미널 열림 여부(terminalOpen)를 반영해
+// ANSI 컬러 스트림 모달을 렌더링합니다.
+func (m *StreamModal) RenderWithFocus(screen tcell.Screen, theme Theme, areaW int, focused bool, terminalOpen bool) {
 	sw, sh := screen.Size()
 	availW := sw
 	if areaW > 0 && areaW < sw {
@@ -336,8 +342,12 @@ func (m *StreamModal) Render(screen tcell.Screen, theme Theme, areaW int) {
 	if m.done && !m.doneOK {
 		titleStyle = theme.HeaderErr
 	}
+	borderStyle := theme.BorderFocus
+	if !focused {
+		borderStyle = theme.Border
+	}
 	headerTitle := fmt.Sprintf("%s [%s]", m.title, m.statusBadge)
-	DrawBox(screen, rect, theme.BorderFocus, headerTitle, titleStyle)
+	DrawBox(screen, rect, borderStyle, headerTitle, titleStyle)
 
 	innerW := maxInt(1, rect.W-2)
 	DrawString(screen, rect.X+1, rect.Y+1, PadDisplay(" "+SanitizeText(m.subtitle), innerW), theme.Dim)
@@ -374,8 +384,12 @@ func (m *StreamModal) Render(screen tcell.Screen, theme Theme, areaW int) {
 	if !m.autoFollow {
 		followLabel = "OFF"
 	}
-	footer := fmt.Sprintf(" [↑/↓/PgUp/PgDn] Scroll   [f] Follow:%s   [y] Copy   [Esc/q] Close (%d lines) ",
-		followLabel, len(m.lines))
+	termHint := "   [F4] Term"
+	if terminalOpen {
+		termHint = "   [5] Term"
+	}
+	footer := fmt.Sprintf(" [↑/↓/PgUp/PgDn] Scroll   [f] Follow:%s   [y] Copy%s   [Esc/q] Close (%d lines) ",
+		followLabel, termHint, len(m.lines))
 	DrawString(screen, rect.X+1, rect.Y+rect.H-2, PadDisplay(footer, innerW), theme.Footer)
 }
 
