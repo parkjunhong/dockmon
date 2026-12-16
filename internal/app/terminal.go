@@ -24,7 +24,18 @@ import (
 )
 
 func (a *App) isTerminalVisible() bool {
-	return a.state.TerminalOpen && a.state.LastHits.Layout.TerminalPane != nil && a.terminalWS != nil && a.terminalWS.HasLeaves()
+	if !a.state.TerminalOpen || a.terminalWS == nil || !a.terminalWS.HasLeaves() {
+		return false
+	}
+	layout := a.state.LastHits.Layout
+	if layout.TooSmall || layout.TerminalAutoHidden {
+		return false
+	}
+	if layout.TerminalPane != nil {
+		return true
+	}
+	// F4/5로 [5]를 연 직후 첫 프레임 렌더 전 이벤트 배치에서 키 입력이 대시보드로 누수되지 않도록 보강합니다.
+	return layout.Header.W == 0 || layout.TerminalEligible
 }
 
 func (a *App) isTerminalFocused() bool {
@@ -270,7 +281,7 @@ func (a *App) handleMouseEvent(screen tcell.Screen, ev *tcell.EventMouse) bool {
 	if btn&tcell.ButtonSecondary != 0 {
 		a.clearMouseInteraction()
 		a.state.PendingSelection = nil
-		if a.isTerminalVisible() && a.state.LastHits.Layout.TerminalPane.Contains(x, y) {
+		if a.isTerminalVisible() && a.state.LastHits.Layout.TerminalPane != nil && a.state.LastHits.Layout.TerminalPane.Contains(x, y) {
 			a.openTerminalContextMenu(x, y)
 			return true
 		}

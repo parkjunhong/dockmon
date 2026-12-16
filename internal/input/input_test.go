@@ -68,7 +68,9 @@ func TestTranslateKeyActionsAndModifiers(t *testing.T) {
 		want Action
 	}{
 		{"nil event", nil, ActionNone},
-		{"ctrl-c", tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl), ActionForceQuit},
+		{"ctrl-c", tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl), ActionInterrupt},
+		{"etx ctrl-c", tcell.NewEventKey(tcell.KeyETX, 0, tcell.ModCtrl), ActionInterrupt},
+		{"ctrl-rune-c", tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModCtrl), ActionInterrupt},
 		{"tab", tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone), ActionFocusNext},
 		{"shift-tab", tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone), ActionFocusPrev},
 		{"up", tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), ActionMoveUp},
@@ -123,6 +125,7 @@ func TestTranslateTerminalKeyInterceptAndPassThrough(t *testing.T) {
 		{"shift-alt-right", tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModShift|tcell.ModAlt), ActionTermNavRight},
 		{"shift-pgup", tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModShift), ActionTermScrollUp},
 		{"ctrl-c passes to PTY", tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl), ActionNone},
+		{"etx ctrl-c passes to PTY", tcell.NewEventKey(tcell.KeyETX, 0, tcell.ModCtrl), ActionNone},
 		{"korean passes to PTY", tcell.NewEventKey(tcell.KeyRune, 'ㅂ', tcell.ModNone), ActionNone},
 	}
 

@@ -3,7 +3,7 @@ PKG_MAIN := ./cmd/dockmon
 BIN_DIR := bin
 DIST_DIR := dist
 
-VERSION ?= v2.0.0-dev
+VERSION ?= v2.0.1-dev
 BUILD_DATE ?= $(shell date +%Y.%m.%d)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.BuildDate=$(BUILD_DATE) -X main.Commit=$(COMMIT)

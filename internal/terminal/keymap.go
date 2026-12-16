@@ -127,6 +127,14 @@ func KeyToPTYBytes(ev *tcell.EventKey, appCursorKeys bool) []byte {
 			}
 			return []byte{b}
 		}
+		// CSI u / modifyOtherKeys 등 ASCII 제어 코드(KeyNUL=0 .. KeyUS=31, 예: KeyETX=3) 직접 전달 대응
+		if k >= tcell.KeyNUL && k <= tcell.KeyUS {
+			b := byte(k)
+			if mod&tcell.ModAlt != 0 {
+				return []byte{'\x1b', b}
+			}
+			return []byte{b}
+		}
 	}
 	return nil
 }
