@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.9"
+const FileVersion = "2026.12.16.1"
 
 type exitError struct {
 	code int
@@ -82,6 +82,11 @@ func defaultRuntimeDeps() runtimeDeps {
 			return collector.CollectOnce(ctx), nil
 		},
 		runTUI: func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64, bridgePort int, bridgeSock string, osc52Supported *bool) error {
+			// TUI 실행 중에는 tcell Raw 모드(ISIG 해제)에 더해 비정상 PTY/SSH 환경에서
+			// OS SIGINT가 유입되어 dockmon이 즉시 종료되는 것을 방지합니다(SIGTERM은 정상 종료 유지).
+			signal.Ignore(os.Interrupt)
+			defer signal.Reset(os.Interrupt)
+
 			collector, err := docker.NewCollector(ctx, collectorOpts)
 			if err != nil {
 				return err

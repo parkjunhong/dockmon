@@ -115,6 +115,18 @@ func TestKeyToPTYBytesAndPasteFormat(t *testing.T) {
 	if !bytes.Equal(ctrlC, []byte{0x03}) {
 		t.Errorf("KeyCtrlC = %x, want 03", ctrlC)
 	}
+	etx := KeyToPTYBytes(tcell.NewEventKey(tcell.KeyETX, 0, tcell.ModCtrl), false)
+	if !bytes.Equal(etx, []byte{0x03}) {
+		t.Errorf("KeyETX = %x, want 03", etx)
+	}
+	ctrlRuneC := KeyToPTYBytes(tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModCtrl), false)
+	if !bytes.Equal(ctrlRuneC, []byte{0x03}) {
+		t.Errorf("KeyRune('c', ModCtrl) = %x, want 03", ctrlRuneC)
+	}
+	eot := KeyToPTYBytes(tcell.NewEventKey(tcell.KeyEOT, 0, tcell.ModCtrl), false)
+	if !bytes.Equal(eot, []byte{0x04}) {
+		t.Errorf("KeyEOT = %x, want 04", eot)
+	}
 	hangul := KeyToPTYBytes(tcell.NewEventKey(tcell.KeyRune, '가', tcell.ModNone), false)
 	if string(hangul) != "가" {
 		t.Errorf("Hangul rune = %q, want 가", hangul)

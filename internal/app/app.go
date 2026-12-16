@@ -369,18 +369,16 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 		return true, true
 	case *tcell.EventKey:
 		if a.state.Modal.Active() {
-			if e.Key() == tcell.KeyCtrlC {
-				return false, false
+			if input.IsCtrlC(e) {
+				a.cancelActiveModal()
+				return !a.quitRequested, true
 			}
 			a.handleModalKey(e)
 			return !a.quitRequested, true
 		}
-		// [5] TERMINAL 포커스 중에는 Ctrl+C도 쉘 SIGINT로 전달
+		// [5] TERMINAL 포커스 중에는 Ctrl+C도 쉘 SIGINT(0x03)로 전달
 		if a.isTerminalFocused() {
 			return a.handleTerminalKey(screen, e), true
-		}
-		if e.Key() == tcell.KeyCtrlC {
-			return false, false
 		}
 		return a.handleKey(screen, e), true
 	case *tcell.EventMouse:
@@ -393,6 +391,18 @@ func (a *App) handleEvent(screen tcell.Screen, ev tcell.Event) (keepRunning bool
 	default:
 		return true, false
 	}
+}
+
+// cancelActiveModal은 모달 활성 상태에서 Ctrl+C가 눌렸을 때 앱을 종료하지 않고
+// Esc와 동일하게 현재 모달(CopyBufferView 마우스 복원 및 선택 상태 포함)만 안전하게 닫습니다.
+func (a *App) cancelActiveModal() {
+	if a.state.Modal.CopyView != nil {
+		a.closeCopyView(a.activeScreen)
+		return
+	}
+	a.state.Modal.CloseAll()
+	a.state.PendingSelection = nil
+	a.state.ContextAllowFullScreen = false
 }
 
 func (a *App) handleModalKey(ev *tcell.EventKey) {
@@ -594,7 +604,7 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 
 	if a.state.ResizeMode {
 		switch res.Action {
-		case input.ActionCancel, input.ActionInspect, input.ActionToggleResizeMode:
+		case input.ActionCancel, input.ActionInterrupt, input.ActionInspect, input.ActionToggleResizeMode:
 			a.state.ResizeMode = false
 			a.state.SetStatus("리사이즈 모드를 종료했습니다.", 2*time.Second)
 			return true
@@ -614,8 +624,9 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 	}
 
 	switch res.Action {
-	case input.ActionForceQuit:
-		return false
+	case input.ActionInterrupt:
+		// 습관적 Ctrl+C 입력으로 대시보드가 즉시 종료되지 않도록 종료 확인 모달을 표시합니다.
+		a.openQuitModal()
 	case input.ActionQuit:
 		a.openQuitModal()
 	case input.ActionCancel:
