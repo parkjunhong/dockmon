@@ -47,7 +47,7 @@
 
 ### 2.2 기능 자체의 전제 조건 (언어와 무관한 기존 동일 항목)
 1. **Docker 소켓 접근 권한**: `docker` 그룹 소속 또는 `sudo` 인증 (Rootful/Rootless Docker 자동 감지는 v1.1.0과 동일).
-2. **SSH 원격 클립보드 브릿지 설정**: 대상 서버가 아닌 **접속하는 로컬 호스트 PC**에서 1회 수행(`dockmon --setup-ssh-bridge` 또는 `scripts/host-clipboard-setup.sh`).
+2. **SSH 원격 클립보드 브릿지 설정**: 대상 서버가 아닌 **접속하는 로컬 호스트 PC**에서 1회 수행(`dockmon --setup-ssh-bridge` 또는 `install/dockmon.post-install`).
    - **Go 전환의 추가 이점**: Go로 호스트 브릿지를 구현하면 순수 Go X11 클라이언트(`github.com/jezek/xgb`)를 바이너리 내부에 포함할 수 있어, Ubuntu 24.04(`xclip`/`wl-copy` 미설치 기본 환경)에서도 **별도 Python/GTK3 서브프로세스를 매번 생성하지 않고 단일 상주 데몬(~10MB 고정)으로 XWayland 클립보드를 직접 갱신**할 수 있습니다(v1.1.0에서 겪었던 헬퍼 프로세스 누적 누수를 아키텍처 차원에서 원천 제거).
 
 ### 2.3 대신 "개발·배포(빌드) 측"에서 달라지는 점

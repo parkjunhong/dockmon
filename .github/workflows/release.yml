@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v2.1.0)"
         required: true
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    name: Build Static Binaries and Publish GitHub Release
+    name: Build Static Bundles and Publish GitHub Release
     runs-on: ubuntu-latest
     env:
       GIT_DEFAULT_HASH: sha256
@@ -31,27 +31,19 @@ jobs:
 
       - name: Run quality gate before release
         run: |
-          test -z "$(gofmt -l cmd internal)"
-          ! grep -rnE '(^|[[:space:]])_ =' cmd internal
-          bash -n completions/dockmon.completion scripts/host-clipboard-setup.sh scripts/install-dockmon.sh
+          test -z "$(gofmt -l src)"
+          if grep -rnE '^[[:space:]]*_[[:space:]]*=' src; then exit 1; fi
+          bash -n install/dockmon.completion install/dockmon.post-install scripts/install-dockmon.sh
           make check
 
-      - name: Cross-build 4 targets and stage companion files
+      - name: Build 4 platform static bundles and verify integrity
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           BUILD_DATE="$(date -u +%Y.%m.%d)"
-          make cross-build VERSION="${RELEASE_TAG}" BUILD_DATE="${BUILD_DATE}" COMMIT="${GITHUB_SHA::7}"
-          make verify-static
-
-          cp completions/dockmon.completion dist/dockmon.completion
-          cp man/man1/dockmon.1 dist/dockmon.1
-          cp man/man5/dockmon.conf.5 dist/dockmon.conf.5
-          cp scripts/host-clipboard-setup.sh dist/host-clipboard-setup.sh
-          cp scripts/install-dockmon.sh dist/install-dockmon.sh
-
-          (cd dist && rm -f SHA256SUMS && sha256sum * > SHA256SUMS)
-          cat dist/SHA256SUMS
+          make bundle VERSION="${RELEASE_TAG}" BUILD_DATE="${BUILD_DATE}" COMMIT="${GITHUB_SHA::7}"
+          make verify-bundle
+          ls -la dist/
 
       - name: Create or update GitHub Release
         env:

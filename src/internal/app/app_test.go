@@ -1,0 +1,675 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : dockmon TUI 이벤트 루프, 10종 모달 및 제어 액션 E2E 테스트
+// @license : Apache License 2.0
+// @since : 2026-12-15
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
+// @installation :
+// 1. `$HOME/bin/scriptctl` 또는 `/usr/local/bin/scriptctl` 도구를 통해 설치하십시오.
+// =======================================
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/parkjunhong/dockmon/src/internal/clipboard"
+	"github.com/parkjunhong/dockmon/src/internal/config"
+	"github.com/parkjunhong/dockmon/src/internal/docker"
+	"github.com/parkjunhong/dockmon/src/internal/network"
+	"github.com/parkjunhong/dockmon/src/internal/terminal"
+	"github.com/parkjunhong/dockmon/src/internal/ui"
+)
+
+func newTestDockerServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/info", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(docker.DaemonInfo{ServerVersion: "29.10.1"}); err != nil {
+			t.Errorf("encode info: %v", err)
+		}
+	})
+	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		items := []docker.APIContainer{
+			{ID: "aaa111222333", Names: []string{"/alpha"}, Image: "nginx:1.27", State: "running", Status: "Up 1 hour"},
+			{ID: "bbb111222333", Names: []string{"/beta"}, Image: "alpine:3.20", State: "exited", Status: "Exited (0) 5m ago"},
+		}
+		if err := json.NewEncoder(w).Encode(items); err != nil {
+			t.Errorf("encode containers: %v", err)
+		}
+	})
+	mux.HandleFunc("/containers/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte("live log hello\n")); err != nil {
+				t.Errorf("write logs: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"Id": "aaa111222333"}); err != nil {
+			t.Errorf("encode inspect: %v", err)
+		}
+	})
+	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		items := []docker.APIImage{
+			{ID: "sha256:111122223333", RepoTags: []string{"nginx:1.27", "nginx:latest"}, Size: 180000000},
+		}
+		if err := json.NewEncoder(w).Encode(items); err != nil {
+			t.Errorf("encode images: %v", err)
+		}
+	})
+	mux.HandleFunc("/networks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		netObj := docker.APINetwork{Name: "bridge", ID: "net111222333", Driver: "bridge", Scope: "local"}
+		if err := json.NewEncoder(w).Encode([]docker.APINetwork{netObj}); err != nil {
+			t.Errorf("encode networks: %v", err)
+		}
+	})
+	mux.HandleFunc("/networks/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/create") {
+			if err := json.NewEncoder(w).Encode(map[string]string{"Id": "net-new-999"}); err != nil {
+				t.Errorf("encode create: %v", err)
+			}
+			return
+		}
+		netObj := docker.APINetwork{Name: "bridge", ID: "net111222333", Driver: "bridge", Scope: "local"}
+		if err := json.NewEncoder(w).Encode(netObj); err != nil {
+			t.Errorf("encode network detail: %v", err)
+		}
+	})
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	return httptest.NewServer(mux)
+}
+
+func TestNewAppRequiresDependencies(t *testing.T) {
+	t.Parallel()
+	if _, err := NewApp(Options{}); !errors.Is(err, ErrMissingDependency) {
+		t.Fatalf("NewApp(empty) = %v, want ErrMissingDependency", err)
+	}
+}
+
+func TestAppRunModalsKoreanShortcutsAndConfirmQuit(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	sim.SetSize(130, 32)
+
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.0-dev (test)",
+		ShortTitle:    "dockmon v2.0.0-dev",
+		Screen:        sim,
+	})
+	if err != nil {
+		t.Fatalf("NewApp error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- application.Run(ctx)
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+
+	// 1. Inspect 모달 열기(Enter) -> 닫기(Esc)
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 2. GeneralSettings 모달(F3) -> 테마 변경(Right -> catppuccin-mocha) -> Enter 저장
+	sim.InjectKey(tcell.KeyF3, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRight, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+
+	// 3. 우클릭 컨텍스트 메뉴 -> Esc 닫기
+	sim.InjectMouse(10, 4, tcell.ButtonSecondary, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 4. 컨테이너 로그 모달('l') 열기 -> Esc 닫기
+	sim.InjectKey(tcell.KeyRune, 'l', tcell.ModNone)
+	time.Sleep(80 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 5. 탭 [2] 전환 -> 한글 자모 'ㅅ'으로 트리/플랫 전환 -> Shift+Down 리사이즈
+	sim.InjectKey(tcell.KeyRune, '2', tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'ㅅ', tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyDown, 0, tcell.ModShift)
+	time.Sleep(40 * time.Millisecond)
+
+	// 6. 한글 'ㅂ'(q) -> ConfirmQuitModal -> 한글 'ㅛ'(y) 확정 종료
+	sim.InjectKey(tcell.KeyRune, 'ㅂ', tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'ㅛ', tcell.ModNone)
+
+	select {
+	case runErr := <-doneCh:
+		if runErr != nil {
+			t.Fatalf("App.Run returned error: %v", runErr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("App.Run did not exit cleanly after ConfirmQuitModal confirm")
+	}
+
+	reloaded := config.NewManager(cfgPath)
+	if reloaded.General().Theme != config.ThemeCatppuccinMocha {
+		t.Errorf("Theme = %q, want %q saved via GeneralSettingsModal",
+			reloaded.General().Theme, config.ThemeCatppuccinMocha)
+	}
+	if reloaded.General().SplitRatioVertical <= config.DefaultSplitVertical {
+		t.Errorf("SplitRatioVertical = %v, expected > default %v after Shift+Down",
+			reloaded.General().SplitRatioVertical, config.DefaultSplitVertical)
+	}
+	if application.state.ImageTreeMode {
+		t.Errorf("ImageTreeMode should be toggled to false by Korean 'ㅅ'")
+	}
+}
+
+func TestAppTerminalBSPSplitCtrlDragAndExitPrune(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	sim.SetSize(160, 34)
+
+	var createdPanes []*terminal.Pane
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.0-dev (test)",
+		ShortTitle:    "dockmon v2.0.0-dev",
+		Screen:        sim,
+		TerminalFactory: func(rows, cols int) (*terminal.Pane, error) {
+			p := terminal.NewStaticPane("bash", rows, cols)
+			createdPanes = append(createdPanes, p)
+			return p, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- application.Run(ctx)
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	// SimulationScreen.Init()은 기본 80x24로 초기화하므로 Init 완료 후 160x34로 리사이즈 및 EventResize 통지
+	sim.SetSize(160, 34)
+	if postErr := sim.PostEvent(tcell.NewEventResize(160, 34)); postErr != nil {
+		t.Fatalf("PostEvent(EventResize): %v", postErr)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	// 1. F4로 [5] 내부 터미널 오픈 -> F6 가로분할 -> F8 순환 -> Ctrl+C 쉘 전달(앱 미종료 검증!)
+	sim.InjectKey(tcell.KeyF4, 0, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+	sim.InjectKey(tcell.KeyF6, 0, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+	sim.InjectKey(tcell.KeyF8, 0, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+	// [5] 포커스 중 Ctrl+C는 앱 종료가 아니라 PTY로 전달되어야 함
+	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	time.Sleep(45 * time.Millisecond)
+
+	// 2. Ctrl+]로 대시보드 포커스 복귀
+	sim.InjectKey(tcell.KeyCtrlRightSq, 0, tcell.ModCtrl)
+	time.Sleep(45 * time.Millisecond)
+
+	// 3. [1] 패널에서 Ctrl + 좌클릭 드래그 선택 -> 릴리즈(미니 선택 메뉴) -> 'p'(Paste to [5.x])
+	sim.InjectMouse(2, 3, tcell.Button1, tcell.ModCtrl)
+	time.Sleep(30 * time.Millisecond)
+	sim.InjectMouse(18, 3, tcell.Button1, tcell.ModCtrl)
+	time.Sleep(30 * time.Millisecond)
+	sim.InjectMouse(18, 3, tcell.ButtonNone, tcell.ModNone)
+	time.Sleep(45 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
+	time.Sleep(50 * time.Millisecond)
+
+	// 4. [5] 우클릭 컨텍스트 메뉴 열기 -> Esc 닫기
+	sim.InjectMouse(120, 8, tcell.ButtonSecondary, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(35 * time.Millisecond)
+
+	// 5. 모든 터미널 쉘 종료(exit 모사) -> PruneExited가 [5] 즉시 닫기
+	for _, p := range createdPanes {
+		p.MarkExited()
+	}
+	application.notifyRender()
+	time.Sleep(80 * time.Millisecond)
+
+	// 6. 대시보드에서 Ctrl+C -> 종료 확인 모달 오픈 -> 'y' 확정 종료
+	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
+
+	select {
+	case runErr := <-doneCh:
+		if runErr != nil {
+			t.Fatalf("App.Run returned error: %v", runErr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("App.Run did not exit cleanly")
+	}
+
+	if len(createdPanes) < 2 {
+		t.Fatalf("expected at least 2 BSP terminal panes created via F4+F6, got %d", len(createdPanes))
+	}
+	if application.state.TerminalOpen {
+		t.Errorf("TerminalOpen should be false after all panes exited")
+	}
+	// Paste to [5.x]로 선택된 텍스트가 첫 번째 패인 에뮬레이터에 기록되었는지 확인
+	pastedTxt := createdPanes[0].Emulator().GetSelectedText(0, 0, 5, 60)
+	if strings.TrimSpace(pastedTxt) == "" {
+		t.Errorf("expected pasted text in terminal pane #1, got empty")
+	}
+}
+
+func TestAppCopyOSC52FallbackAndF9CopyView(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+	sim := tcell.NewSimulationScreen("UTF-8")
+
+	vteUnsupported := false
+	var copiedByFn string
+	application, err := NewApp(Options{
+		Store:          store,
+		ConfigManager:  cfgMgr,
+		VersionTitle:   "dockmon v2.0.0-dev (test)",
+		ShortTitle:     "dockmon v2.0.0-dev",
+		Screen:         sim,
+		OSC52Supported: &vteUnsupported,
+		CopyFunc: func(_ context.Context, text string) clipboard.CopyResult {
+			copiedByFn = text
+			return clipboard.CopyResult{OK: true, Channel: "OSC52"}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- application.Run(ctx)
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+
+	// 1. 한글 'ㅛ'(y) 복사 -> OSC52 + VTE 미지원(false) + auto 정책 -> CopyBufferView 자동 오픈
+	sim.InjectKey(tcell.KeyRune, 'ㅛ', tcell.ModNone)
+	time.Sleep(50 * time.Millisecond)
+	// CopyBufferView에서 Esc로 닫기
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+
+	// 2. F9로 직접 CopyBufferView 오픈 -> F9로 닫기
+	sim.InjectKey(tcell.KeyF9, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyF9, 0, tcell.ModNone)
+	time.Sleep(40 * time.Millisecond)
+
+	// 3. Ctrl+C -> 종료 확인 모달 -> 'y' 확정 종료
+	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
+
+	select {
+	case runErr := <-doneCh:
+		if runErr != nil {
+			t.Fatalf("App.Run returned error: %v", runErr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("App.Run did not exit cleanly")
+	}
+
+	if !strings.Contains(copiedByFn, "NAMES        : alpha") {
+		t.Errorf("CopyFunc payload = %q, want container summary containing 'alpha'", copiedByFn)
+	}
+	if application.state.Modal.CopyView != nil {
+		t.Errorf("CopyView should be closed after Esc/F9")
+	}
+}
+
+func TestAppCtrlCBehaviorAcrossAllStates(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	var panes []*terminal.Pane
+	factory := func(rows, cols int) (*terminal.Pane, error) {
+		p := terminal.NewStaticPane("bash", rows, cols)
+		panes = append(panes, p)
+		return p, nil
+	}
+
+	application, err := NewApp(Options{
+		Store:           store,
+		ConfigManager:   cfgMgr,
+		VersionTitle:    "dockmon v2.0.1-dev (test)",
+		ShortTitle:      "dockmon v2.0.1-dev",
+		Screen:          sim,
+		TerminalFactory: factory,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	// 1) F4로 [5]를 연 직후 첫 프레임 렌더 전(TerminalPane == nil)에도 isTerminalFocused() == true 및 Ctrl+C 미종료 검증
+	application.state.LastHits.Layout.Header.W = 160
+	application.state.LastHits.Layout.TerminalEligible = true
+	application.toggleTerminalPane()
+	if !application.isTerminalFocused() {
+		t.Fatalf("expected isTerminalFocused() == true immediately after toggleTerminalPane()")
+	}
+	keep := dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested {
+		t.Fatalf("Ctrl+C immediately after opening [5] must not terminate dockmon")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyETX, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested {
+		t.Fatalf("KeyETX in [5] must not terminate dockmon")
+	}
+	if len(panes) == 0 {
+		t.Fatalf("expected at least 1 terminal pane")
+	}
+
+	// 2) [5] 우클릭/선택 모달 활성 중 Ctrl+C -> 앱 종료 없이 모달만 닫기
+	application.openTerminalContextMenu(120, 8)
+	if application.state.Modal.Context == nil {
+		t.Fatalf("expected Context modal open")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Active() {
+		t.Fatalf("Ctrl+C on Context modal should only cancel modal (keep=%v quit=%v active=%v)", keep, application.quitRequested, application.state.Modal.Active())
+	}
+
+	// 3) CopyBufferView 활성 중 Ctrl+C -> 앱 종료 없이 CopyBufferView만 닫기
+	application.openCopyView(nil, "Terminal [5.1]", "hello world", false)
+	if application.state.Modal.CopyView == nil {
+		t.Fatalf("expected CopyView open")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.CopyView != nil {
+		t.Fatalf("Ctrl+C on CopyBufferView should only close CopyView")
+	}
+
+	// 4) 대시보드 포커스 복귀 후 ResizeMode에서 Ctrl+C -> 리사이즈 모드 해제 (종료 안 함)
+	application.state.FocusPanel(PanelContainers)
+	application.state.ResizeMode = true
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.ResizeMode {
+		t.Fatalf("Ctrl+C in ResizeMode should only exit ResizeMode")
+	}
+
+	// 5) 대시보드 일반 포커스에서 Ctrl+C -> 즉시 종료하지 않고 ConfirmQuitModal 표시
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Confirm == nil {
+		t.Fatalf("Ctrl+C on dashboard should open ConfirmQuitModal without exiting")
+	}
+
+	// 6) ConfirmQuitModal에서 Ctrl+C 연타 -> 취소 닫기 (여전히 종료 안 함)
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Active() {
+		t.Fatalf("second Ctrl+C on ConfirmQuitModal should cancel modal without exiting")
+	}
+
+	// 7) 대시보드 Ctrl+C -> 'y' 확정 시 정상 종료 플래그 설정
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.state.Modal.Confirm == nil {
+		t.Fatalf("expected ConfirmQuitModal open")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
+	if keep || !application.quitRequested {
+		t.Fatalf("expected clean quit after confirming modal (keep=%v quit=%v)", keep, application.quitRequested)
+	}
+}
+
+func dispatchEventKeep(application *App, sim tcell.Screen, ev tcell.Event) bool {
+	keep, _ := application.handleEvent(sim, ev)
+	return keep
+}
+
+func TestAppStreamModalParallelTerminalWorkflow(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(160, 34)
+
+	var panes []*terminal.Pane
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.3-dev (test)",
+		ShortTitle:    "dockmon v2.0.3-dev",
+		Screen:        sim,
+		TerminalFactory: func(rows, cols int) (*terminal.Pane, error) {
+			p := terminal.NewStaticPane("bash", rows, cols)
+			panes = append(panes, p)
+			return p, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	application.runCtx = context.Background()
+	application.activeScreen = sim
+
+	// 초기 프레임 렌더로 레이아웃 히트영역 확보
+	application.renderFrame(sim)
+
+	// 1) F4로 [5] 내부 터미널 열기 + 프레임 렌더
+	application.toggleTerminalPane()
+	application.renderFrame(sim)
+	if !application.isTerminalFocused() || len(panes) == 0 {
+		t.Fatalf("expected [5] terminal open and focused")
+	}
+
+	// 2) 좌측 컨테이너 로그 스트림 모달 오픈 -> 좌측 로그 뷰로 포커스 이동 확인
+	streamCtx, cancel := context.WithCancel(context.Background())
+	sm := ui.NewStreamModal("LOGS: alpha", "docker logs -f alpha", cancel, nil)
+	sm.AppendLine("alpha line 1")
+	sm.AppendLine("alpha line 2")
+	application.state.FocusPanel(application.state.TopActiveTab)
+	application.state.Modal.Stream = sm
+	application.renderFrame(sim)
+
+	if application.isTerminalFocused() {
+		t.Fatalf("expected focus on left StreamModal, not terminal")
+	}
+
+	// 3) 로그 뷰 포커스 중 '5' 키 -> 로그 뷰 유지한 채 [5] 포커스 전환
+	keep := dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, '5', tcell.ModNone))
+	if !keep || !application.isTerminalFocused() || application.state.Modal.Stream == nil {
+		t.Fatalf("pressing '5' in StreamModal should focus [5] while keeping StreamModal open")
+	}
+
+	// 4) [5] 포커스 중 Ctrl+C -> PTY 전달, 로그 뷰·앱 모두 유지
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Stream == nil {
+		t.Fatalf("Ctrl+C in [5] must not close StreamModal or quit dockmon")
+	}
+
+	// 5) [5] 우클릭 컨텍스트 메뉴 오픈 후 Ctrl+C 취소 -> StreamModal 유지 확인
+	tp := application.state.LastHits.Layout.TerminalPane
+	if tp == nil {
+		t.Fatalf("expected non-nil TerminalPane layout")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventMouse(tp.X+3, tp.Y+3, tcell.ButtonSecondary, tcell.ModNone))
+	if !keep || application.state.Modal.Context == nil || application.state.Modal.Stream == nil {
+		t.Fatalf("right-click on [5] should open terminal Context menu over StreamModal")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.state.Modal.Context != nil || application.state.Modal.Stream == nil {
+		t.Fatalf("canceling terminal Context menu should preserve StreamModal")
+	}
+
+	// 6) Ctrl+] -> 로그 뷰 포커스로 복귀
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyCtrlRightSq, 0, tcell.ModCtrl))
+	if !keep || application.isTerminalFocused() || !strings.Contains(application.state.StatusNote, "로그 뷰 포커스로 복귀") {
+		t.Fatalf("Ctrl+] should return focus to log view (note=%q)", application.state.StatusNote)
+	}
+
+	// 7) 로그 뷰 포커스 중 F9 CopyView -> 로그 텍스트 표시 후 닫기 시 StreamModal 유지
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyF9, 0, tcell.ModNone))
+	if !keep || application.state.Modal.CopyView == nil || application.state.Modal.Stream == nil {
+		t.Fatalf("F9 in StreamModal should open CopyView while keeping StreamModal")
+	}
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if !keep || application.state.Modal.CopyView != nil || application.state.Modal.Stream == nil {
+		t.Fatalf("closing CopyView should preserve StreamModal")
+	}
+
+	// 8) 우측 [5] 좌클릭 -> [5] 포커스, 좌측 로그 영역 좌클릭 -> 로그 뷰 포커스 복귀
+	application.handleEvent(sim, tcell.NewEventMouse(tp.X+4, tp.Y+4, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(tp.X+4, tp.Y+4, tcell.ButtonNone, tcell.ModNone))
+	if !application.isTerminalFocused() {
+		t.Fatalf("clicking [5] should focus terminal while StreamModal is open")
+	}
+	application.handleEvent(sim, tcell.NewEventMouse(5, 5, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(5, 5, tcell.ButtonNone, tcell.ModNone))
+	if application.isTerminalFocused() {
+		t.Fatalf("clicking left area should return focus to StreamModal")
+	}
+
+	// 9) 로그 뷰 포커스 중 Esc -> StreamModal만 안전 종료 (컨텍스트 취소 확인)
+	keep = dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if !keep || application.state.Modal.Stream != nil || streamCtx.Err() == nil {
+		t.Fatalf("Esc on focused StreamModal should close StreamModal and cancel its context")
+	}
+}

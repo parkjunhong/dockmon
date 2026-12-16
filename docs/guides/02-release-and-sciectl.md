@@ -12,24 +12,37 @@
 # 예시: Linux amd64 정적 바이너리 빌드
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath \
-  -ldflags="-s -w -X main.Version=v2.0.0 -X main.BuildDate=$(date +%Y.%m.%d.1)" \
-  -o dist/dockmon-linux-amd64 ./cmd/dockmon
+  -ldflags="-s -w -X main.Version=v2.1.0 -X main.BuildDate=$(date +%Y.%m.%d)" \
+  -o dist/raw/dockmon-linux-amd64 ./src/cmd/dockmon
 ```
 
-### 표준 릴리스 아티팩트 매트릭스
+### 표준 릴리스 통합 번들(`.tar.gz`) 매트릭스
 | 타겟 OS / 아키텍처 | 산출물 파일명 | 주요 대상 환경 |
 |---|---|---|
-| `linux/amd64` | `dockmon-linux-amd64` | Ubuntu 18.04~24.04+, Rocky/RHEL 7~10, Alpine (x86_64) |
-| `linux/arm64` | `dockmon-linux-arm64` | ARM64 클라우드(Graviton/OCI), Raspberry Pi 64-bit |
-| `darwin/arm64` | `dockmon-darwin-arm64` | Apple Silicon macOS |
-| `darwin/amd64` | `dockmon-darwin-amd64` | Intel macOS |
-| 체크섬 | `SHA256SUMS` | 다운로드 무결성 검증 필수 |
-| 동반 파일 | `dockmon.completion`, `dockmon.1`, `dockmon.conf.5`, `host-clipboard-setup.sh` | 자동완성·매뉴얼·호스트 클립보드 브릿지 설치 |
+| `linux/amd64` | `dockmon-linux-amd64.tar.gz` | Ubuntu 18.04~24.04+, Rocky/RHEL 7~10, Alpine (x86_64) |
+| `linux/arm64` | `dockmon-linux-arm64.tar.gz` | ARM64 클라우드(Graviton/OCI), Raspberry Pi 64-bit |
+| `darwin/arm64` | `dockmon-darwin-arm64.tar.gz` | Apple Silicon macOS |
+| `darwin/amd64` | `dockmon-darwin-amd64.tar.gz` | Intel macOS |
+| 부트스트랩 설치 | `install-dockmon.sh` | `sciectl` 미설치 환경용 개인 환경 자동 설치 스크립트 |
+| 체크섬 | `SHA256SUMS` | 위 5개 배포 파일의 `sha256sum` 무결성 검증용 |
+
+### 번들(`.tar.gz`) 내부 구조 규격
+```text
+./
+├── dockmon                         # 실행 바이너리 (0755)
+├── dockmon.completion              # Bash 자동완성 스크립트 (0644)
+├── dockmon.post-install            # sciectl 훅 규격 준수 후처리 스크립트 (0755)
+└── man/
+    ├── man1/
+    │   └── dockmon.1               # (0644)
+    └── man5/
+        └── dockmon.conf.5          # (0644)
+```
 
 ### 정적 링크 검증 (CI 필수 체크)
 ```bash
 # Linux 바이너리가 동적 공유 라이브러리에 의존하지 않는지 검증
-ldd dist/dockmon-linux-amd64 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+ldd dist/raw/dockmon-linux-amd64 2>&1 | grep -qiE "not a dynamic executable|statically linked"
 ```
 
 ---
@@ -39,10 +52,10 @@ ldd dist/dockmon-linux-amd64 2>&1 | grep -qiE "not a dynamic executable|statical
 태그(`v2.0.0` 등) 푸시 시 `.github/workflows/release.yml`이 자동으로 다음 단계를 수행하도록 설계합니다.
 
 1. `go vet ./...` 및 `go test -race ./...` 전수 통과 검증
-2. 4개 타겟(`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`) `CGO_ENABLED=0` 병렬 크로스 빌드
-3. `ldd` 정적 바이너리 검증
-4. `sha256sum` 기반 `SHA256SUMS` 생성
-5. GitHub Releases 자동 생성 및 바이너리·체크섬·동반 파일 첨부
+2. 4개 타겟(`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`) `CGO_ENABLED=0` 정적 크로스 빌드 및 `ldd` 정적 링크 검증
+3. 플랫폼별 통합 번들(`dockmon-<os>-<arch>.tar.gz`) 패키징 및 내부 파일 구조(`make verify-bundle`) 검증
+4. `sha256sum` 기반 `SHA256SUMS` 생성 및 무결성 검증
+5. GitHub Releases 자동 생성 및 6개 배포 에셋(4개 `.tar.gz` 번들 + `install-dockmon.sh` + `SHA256SUMS`) 첨부
 
 ---
 

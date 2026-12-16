@@ -27,23 +27,23 @@ make build
 ./bin/dockmon --once --format json
 ```
 
-### 2. GitHub Releases 자동 설치 (`sciectl` 호환)
+### 2. `sciectl` 기반 자동 설치
 ```bash
-./scripts/install-dockmon.sh --prefix ~/.local
+./scripts/install-dockmon.sh
 ```
 
 ### 3. 원격 SSH 무팝업 복사 설정 (로컬 데스크톱 PC에서 1회 실행)
 ```bash
 dockmon --setup-ssh-bridge
 # 또는
-./scripts/host-clipboard-setup.sh
+./install/dockmon.post-install
 ```
 
-### 4. 품질 검증 및 4타겟 정적 크로스 빌드
+### 4. 품질 검증 및 4타겟 정적 통합 번들(`.tar.gz`) 빌드
 ```bash
 make check          # go vet ./... + go test -race -count=1 ./... (9개 패키지)
-make cross-build    # linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 + SHA256SUMS
-make verify-static  # Linux 바이너리 정적 링크 검증
+make bundle         # linux/darwin x amd64/arm64 정적 빌드·검증 + .tar.gz 번들 + SHA256SUMS
+make verify-bundle  # 번들 내부 구조(./dockmon, completion, post-install, man) 및 SHA256SUMS 검증
 ```
 
 > [!NOTE]
