@@ -218,7 +218,7 @@ func TestANSISGRParserAndStreamModalConcurrency(t *testing.T) {
 	}()
 
 	for i := 0; i < 10; i++ {
-		sm.Render(sim, ResolveTheme(config.ThemeTokyoNight), 100)
+		sm.RenderWithFocus(sim, ResolveTheme(config.ThemeTokyoNight), 100, i%2 == 0, i%2 == 1)
 	}
 	wg.Wait()
 	sm.Close()

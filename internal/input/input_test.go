@@ -202,6 +202,22 @@ func TestDetectHoverTitlePriorityOverHorizontalDivider(t *testing.T) {
 		t.Errorf("dash_h hover = %+v", got)
 	}
 
+	// 좌측 로그 모달 오픈 시: term_split 및 [5] 핸들은 유지, 좌측 내부 dash_v/dash_h만 비활성
+	geoWithLog := geo
+	geoWithLog.LogModalOpen = true
+	if got := DetectHover(geoWithLog, 80, 10); got.Kind != HoverTermSplit {
+		t.Errorf("term_split hover with LogModalOpen = %+v, want HoverTermSplit", got)
+	}
+	if got := DetectHover(geoWithLog, 88, 16); got.Kind != HoverTermTitle {
+		t.Errorf("term_title hover with LogModalOpen = %+v, want HoverTermTitle", got)
+	}
+	if got := DetectHover(geoWithLog, 20, 15); got.Kind != HoverNone {
+		t.Errorf("dash_v hover with LogModalOpen = %+v, want HoverNone", got)
+	}
+	if got := DetectHover(geoWithLog, 39, 22); got.Kind != HoverNone {
+		t.Errorf("dash_h hover with LogModalOpen = %+v, want HoverNone", got)
+	}
+
 	// OSC 22 중복 출력 억제 검증
 	var buf bytes.Buffer
 	pw := NewOSC22PointerWriter(&buf)

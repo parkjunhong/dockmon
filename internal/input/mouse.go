@@ -92,6 +92,7 @@ type TermSplitHit struct {
 type MouseGeometry struct {
 	FooterY      int
 	TooSmall     bool
+	LogModalOpen bool
 	TopPanel     Rect
 	BridgeList   Rect
 	BridgeDetail Rect
@@ -320,26 +321,29 @@ func DetectHover(geo MouseGeometry, x, y int) HoverTarget {
 		}
 	}
 
-	// 5) 상단 [1/2] <-> 하단 [3/4] 가로 경계선
-	if x >= geo.TopPanel.X && x < geo.TopPanel.X+geo.TopPanel.W {
-		if y == geo.BridgeList.Y-1 || y == geo.BridgeList.Y {
-			return HoverTarget{
-				Kind:        HoverDashV,
-				Orientation: "H",
-				Pointer:     "ns-resize",
-				Guide:       "[드래그] 상단([1/2]) ↔ 하단([3/4]) 높이 비율 조절",
+	// 5~6) 좌측 대시보드 내부 경계선 (좌측 로그/스트림 모달이 덮고 있으면 비활성)
+	if !geo.LogModalOpen {
+		// 5) 상단 [1/2] <-> 하단 [3/4] 가로 경계선
+		if x >= geo.TopPanel.X && x < geo.TopPanel.X+geo.TopPanel.W {
+			if y == geo.BridgeList.Y-1 || y == geo.BridgeList.Y {
+				return HoverTarget{
+					Kind:        HoverDashV,
+					Orientation: "H",
+					Pointer:     "ns-resize",
+					Guide:       "[드래그] 상단([1/2]) ↔ 하단([3/4]) 높이 비율 조절",
+				}
 			}
 		}
-	}
 
-	// 6) 하단 [3] <-> [4] 세로 경계선
-	if y >= geo.BridgeDetail.Y && y < geo.BridgeDetail.Y+geo.BridgeDetail.H {
-		if x == geo.BridgeDetail.X-1 || x == geo.BridgeDetail.X {
-			return HoverTarget{
-				Kind:        HoverDashH,
-				Orientation: "V",
-				Pointer:     "ew-resize",
-				Guide:       "[드래그] 브릿지 목록([3]) ↔ 상세([4]) 폭 비율 조절",
+		// 6) 하단 [3] <-> [4] 세로 경계선
+		if y >= geo.BridgeDetail.Y && y < geo.BridgeDetail.Y+geo.BridgeDetail.H {
+			if x == geo.BridgeDetail.X-1 || x == geo.BridgeDetail.X {
+				return HoverTarget{
+					Kind:        HoverDashH,
+					Orientation: "V",
+					Pointer:     "ew-resize",
+					Guide:       "[드래그] 브릿지 목록([3]) ↔ 상세([4]) 폭 비율 조절",
+				}
 			}
 		}
 	}

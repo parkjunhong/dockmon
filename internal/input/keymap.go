@@ -17,7 +17,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.16.1"
+const FileVersion = "2026.12.16.3"
 
 // Action은 TUI 이벤트 루프가 처리할 논리적 사용자 명령 열거형입니다.
 type Action int
