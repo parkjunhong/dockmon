@@ -24,7 +24,7 @@ import (
 // 아래 빌드 메타데이터 변수는 빌드 시 -ldflags "-X main.Version=... -X main.BuildDate=... -X main.Commit=..."
 // 주입 전용으로만 사용하며 런타임 중 변경하지 않습니다.
 var (
-	Version   = "v2.0.1-dev"
+	Version   = "v2.0.2-dev"
 	BuildDate = ""
 	Commit    = "unknown"
 )
