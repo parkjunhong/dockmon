@@ -11,30 +11,33 @@ dockmon/
 ├── README.md                                 # 프로젝트 개요, 설치·빌드 안내, 문서 진입점
 ├── LICENSE                                   # Apache License 2.0
 ├── .gitignore                                # Go 표준 및 빌드 산출물(/dist, /bin) 제외
-├── go.mod                                    # (Phase 0에서 생성) module github.com/parkjunhong/dockmon
-├── go.sum                                    # (Phase 0에서 생성)
-├── Makefile                                  # (Phase 0에서 생성) build, test, race, lint, cross-build
+├── go.mod                                    # module github.com/parkjunhong/dockmon (루트 유지)
+├── go.sum
+├── Makefile                                  # build, test, race, vet, cross-build, bundle, verify-bundle
 ├── .github/
-│   └── workflows/                            # (Phase 6에서 생성) CI(test/race/lint) 및 태그 릴리스 크로스 빌드
-├── cmd/
-│   └── dockmon/                              # CLI 엔트리포인트 (main.go, Long-Option 파서, --once/--clipboard-bridge 분기)
-├── internal/                                 # 내부 도메인·인프라·UI 패키지 (외부 import 차단)
-│   ├── config/                               # 설정 스키마(GeneralConfig, ColumnSpec), config.json 원자적 저장/핫리로드
-│   ├── docker/                               # Rootful/Rootless 감지, Docker Engine API(Unix 소켓), events 스트림, systemd/compose 역추적, ContainerRegistry
-│   ├── network/                              # 브릿지 네트워크 모델/CRUD 검증/실행, /proc/net/dev RX/TX 트래픽 계측
-│   ├── clipboard/                            # DOCKMON1 Write-Only 브릿지 서버/클라이언트, X11(xgb)/CLI/OSC 52, DA2(61/65), SSH ControlMaster 설정기
-│   ├── terminal/                             # PTY(creack/pty), VT100/ANSI 에뮬레이터, BSP 트리(TermLeaf/TermSplit) 분할·드래그 도킹
-│   ├── input/                                # 마우스 히트테스트/호버/드래그 상태 머신, 한글 2벌식→영문 단축키 매핑, 키 라우팅
-│   ├── ui/                                   # tcell 스크린 추상화, TrueColor 테마, LayoutEngine, 5패널 렌더러, 10종 모달, CopyBufferView
-│   └── app/                                  # 메인 이벤트 루프, 상태 스토어, 액션 디스패처, 시그널 안전 종료
+│   └── workflows/                            # CI(vet/race/static) 및 태그 릴리스 통합 번들(.tar.gz)
+├── src/                                      # Go 개발 소스 루트
+│   ├── cmd/
+│   │   └── dockmon/                          # CLI 엔트리포인트 (main.go, Long-Option 파서, --once/--clipboard-bridge 분기)
+│   └── internal/                             # 내부 도메인·인프라·UI 패키지 (외부 import 차단)
+│       ├── config/                           # 설정 스키마(GeneralConfig, ColumnSpec), config.json 원자적 저장/핫리로드
+│       ├── docker/                           # Rootful/Rootless 감지, Docker Engine API(Unix 소켓), events 스트림, systemd/compose 역추적, ContainerRegistry
+│       ├── network/                          # 브릿지 네트워크 모델/CRUD 검증/실행, /proc/net/dev RX/TX 트래픽 계측
+│       ├── clipboard/                        # DOCKMON1 Write-Only 브릿지 서버/클라이언트, X11(xgb)/CLI/OSC 52, DA2(61/65), SSH ControlMaster 설정기
+│       ├── terminal/                         # PTY(creack/pty), VT100/ANSI 에뮬레이터, BSP 트리(TermLeaf/TermSplit) 분할·드래그 도킹
+│       ├── input/                            # 마우스 히트테스트/호버/드래그 상태 머신, 한글 2벌식→영문 단축키 매핑, 키 라우팅
+│       ├── ui/                               # tcell 스크린 추상화, TrueColor 테마, LayoutEngine, 5패널 렌더러, 10종 모달, CopyBufferView
+│       └── app/                              # 메인 이벤트 루프, 상태 스토어, 액션 디스패처, 시그널 안전 종료
 ├── docs/                                     # 설계·아키텍처·명세·디자인·가이드 문서 허브
 │   ├── README.md                             # 문서 인덱스 및 새 대화방 착수 가이드
 │   ├── architecture/                         # 기술 의사결정(ADR 성격), 구조 설계, Python→Go 매핑
 │   ├── specs/                                # 기능 패리티 명세, 프로토콜·인터페이스 명세
 │   ├── design/                               # UI 테마, 레이아웃, 인터랙션 UX 설계
 │   └── guides/                               # 개발 로드맵, 테스트, 크로스 빌드·릴리스·sciectl 연계 가이드
-├── scripts/                                  # 크로스 빌드 보조 스크립트, 호스트 전용 클립보드 브릿지 설치 스크립트(post-install)
-├── completions/                              # Bash/Zsh 자동완성 스크립트 (dockmon.completion)
+├── install/                                  # 배포 번들 포함 설치 동반 자산
+│   ├── dockmon.completion                    # Bash 자동완성 스크립트
+│   └── dockmon.post-install                  # sciectl 훅 규격 준수 호스트 SSH 클립보드 브릿지 구성 스크립트
+├── scripts/                                  # 도구 스크립트 (install-dockmon.sh: sciectl 기반 부트스트랩 설치)
 └── man/                                      # Unix 매뉴얼 페이지 (man1/dockmon.1, man5/dockmon.conf.5)
 ```
 
@@ -46,16 +49,16 @@ dockmon/
 
 ```mermaid
 flowchart TD
-    CMD["cmd/dockmon (CLI 진입점)"] --> APP["internal/app (이벤트 루프 · 액션 조율)"]
-    CMD --> CLIP["internal/clipboard (브릿지 데몬 · --setup-ssh-bridge)"]
-    CMD --> DOCKER["internal/docker (--once 비대화형 조회)"]
-    APP --> UI["internal/ui (tcell · 테마 · 레이아웃 · 패널 · 모달)"]
-    APP --> INPUT["internal/input (마우스 · 한글 IME · 키 라우팅)"]
-    APP --> TERM["internal/terminal (PTY · VT100 · BSP 워크스페이스)"]
+    CMD["src/cmd/dockmon (CLI 진입점)"] --> APP["src/internal/app (이벤트 루프 · 액션 조율)"]
+    CMD --> CLIP["src/internal/clipboard (브릿지 데몬 · --setup-ssh-bridge)"]
+    CMD --> DOCKER["src/internal/docker (--once 비대화형 조회)"]
+    APP --> UI["src/internal/ui (tcell · 테마 · 레이아웃 · 패널 · 모달)"]
+    APP --> INPUT["src/internal/input (마우스 · 한글 IME · 키 라우팅)"]
+    APP --> TERM["src/internal/terminal (PTY · VT100 · BSP 워크스페이스)"]
     APP --> DOCKER
-    APP --> NET["internal/network (브릿지 CRUD · RX/TX 계측)"]
+    APP --> NET["src/internal/network (브릿지 CRUD · RX/TX 계측)"]
     APP --> CLIP
-    APP --> CFG["internal/config (config.json · 핫리로드)"]
+    APP --> CFG["src/internal/config (config.json · 핫리로드)"]
     UI --> CFG
     UI --> TERM
     DOCKER --> NET

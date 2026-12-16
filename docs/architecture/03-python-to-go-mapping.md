@@ -62,7 +62,7 @@
 
 ---
 
-## 5. 레이아웃 · 렌더링 · 모달 · 메인 앱 (`internal/ui`, `internal/input`, `internal/app`, `cmd/dockmon`)
+## 5. 레이아웃 · 렌더링 · 모달 · 메인 앱 (`src/internal/ui`, `src/internal/input`, `src/internal/app`, `src/cmd/dockmon`)
 
 | Python 원본 클래스 (라인) | 크기 | Go 이관 패키지 / 파일 (권장) | 비고 |
 |---|---:|---|---|
@@ -80,4 +80,4 @@
 | `GeneralSettingsModal` (`L6634-6827`) | 194L | `internal/ui/modal_settings.go` | `F3/o` 일반 설정 + v2.0 테마 선택 확장 |
 | `ContextMenuItem`, `ContextMenuModal` (`L6831-6971`) | 139L | `internal/ui/modal_context.go` | 패널 우클릭 메뉴 및 `Ctrl+드래그` 선택 액션 메뉴(`Copy`/`Paste to [5]`/`Cancel`) |
 | `TuiApp` (`L8702-12356`) | **3,655L** | `internal/app/` + `internal/input/` | **역할별 분해 대상**: `app.go`(루프), `actions.go`(도커·복사 액션), `input/mouse.go`(호버·드래그·커서), `input/keymap.go`(한글 2벌식·단축키) |
-| `Colors`, `StepSpinner`, `render_once_output`, `print_help`, `main` | ~300L | `cmd/dockmon/` | `--once`, `--version`, `--help`, `--clipboard-bridge`, `--setup-ssh-bridge` 분기 |
+| `Colors`, `StepSpinner`, `render_once_output`, `print_help`, `main` | ~300L | `src/cmd/dockmon/` | `--once`, `--version`, `--help`, `--clipboard-bridge`, `--setup-ssh-bridge` 분기 |
