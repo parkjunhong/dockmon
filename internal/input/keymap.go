@@ -17,7 +17,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.15.2"
+const FileVersion = "2026.12.16.1"
 
 // Action은 TUI 이벤트 루프가 처리할 논리적 사용자 명령 열거형입니다.
 type Action int
@@ -26,7 +26,7 @@ type Action int
 const (
 	ActionNone Action = iota
 	ActionQuit
-	ActionForceQuit
+	ActionInterrupt
 	ActionCancel
 	ActionFocusNext
 	ActionFocusPrev
@@ -147,11 +147,32 @@ func NormalizeShortcutRune(r rune) (mapped rune, blockedHint string) {
 	return r, ""
 }
 
+// IsCtrlC는 터미널 및 입력 프로토콜(레거시 ASCII, CSI u, modifyOtherKeys)에 관계없이
+// tcell.EventKey가 Ctrl+C 입력인지 판별합니다.
+func IsCtrlC(ev *tcell.EventKey) bool {
+	if ev == nil {
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyCtrlC, tcell.KeyETX:
+		return true
+	case tcell.KeyRune:
+		if (ev.Modifiers() & tcell.ModCtrl) != 0 {
+			r := ev.Rune()
+			return r == 'c' || r == 'C'
+		}
+	}
+	return false
+}
+
 // TranslateKey는 tcell.EventKey를 대시보드 논리적 Action으로 변환합니다.
 // ev가 nil이면 ActionNone을 반환합니다.
 func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 	if ev == nil {
 		return KeyEventResult{Action: ActionNone}
+	}
+	if IsCtrlC(ev) {
+		return KeyEventResult{Action: ActionInterrupt}
 	}
 
 	mod := ev.Modifiers()
@@ -160,8 +181,6 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 	hasAlt := (mod & tcell.ModAlt) != 0
 
 	switch ev.Key() {
-	case tcell.KeyCtrlC:
-		return KeyEventResult{Action: ActionForceQuit}
 	case tcell.KeyCtrlRightSq:
 		return KeyEventResult{Action: ActionReturnDashboard}
 	case tcell.KeyEscape:

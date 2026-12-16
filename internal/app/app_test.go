@@ -311,8 +311,10 @@ func TestAppTerminalBSPSplitCtrlDragAndExitPrune(t *testing.T) {
 	application.notifyRender()
 	time.Sleep(80 * time.Millisecond)
 
-	// 6. 대시보드에서 Ctrl+C 강제 종료
+	// 6. 대시보드에서 Ctrl+C -> 종료 확인 모달 오픈 -> 'y' 확정 종료
 	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
 
 	select {
 	case runErr := <-doneCh:
@@ -400,8 +402,10 @@ func TestAppCopyOSC52FallbackAndF9CopyView(t *testing.T) {
 	sim.InjectKey(tcell.KeyF9, 0, tcell.ModNone)
 	time.Sleep(40 * time.Millisecond)
 
-	// 3. Ctrl+C 종료
+	// 3. Ctrl+C -> 종료 확인 모달 -> 'y' 확정 종료
 	sim.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	time.Sleep(40 * time.Millisecond)
+	sim.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
 
 	select {
 	case runErr := <-doneCh:
@@ -417,5 +421,117 @@ func TestAppCopyOSC52FallbackAndF9CopyView(t *testing.T) {
 	}
 	if application.state.Modal.CopyView != nil {
 		t.Errorf("CopyView should be closed after Esc/F9")
+	}
+}
+
+func TestAppCtrlCBehaviorAcrossAllStates(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector error: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	var panes []*terminal.Pane
+	factory := func(rows, cols int) (*terminal.Pane, error) {
+		p := terminal.NewStaticPane("bash", rows, cols)
+		panes = append(panes, p)
+		return p, nil
+	}
+
+	application, err := NewApp(Options{
+		Store:           store,
+		ConfigManager:   cfgMgr,
+		VersionTitle:    "dockmon v2.0.1-dev (test)",
+		ShortTitle:      "dockmon v2.0.1-dev",
+		Screen:          sim,
+		TerminalFactory: factory,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	// 1) F4로 [5]를 연 직후 첫 프레임 렌더 전(TerminalPane == nil)에도 isTerminalFocused() == true 및 Ctrl+C 미종료 검증
+	application.state.LastHits.Layout.Header.W = 160
+	application.state.LastHits.Layout.TerminalEligible = true
+	application.toggleTerminalPane()
+	if !application.isTerminalFocused() {
+		t.Fatalf("expected isTerminalFocused() == true immediately after toggleTerminalPane()")
+	}
+	keep, _ := application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested {
+		t.Fatalf("Ctrl+C immediately after opening [5] must not terminate dockmon")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyETX, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested {
+		t.Fatalf("KeyETX in [5] must not terminate dockmon")
+	}
+	if len(panes) == 0 {
+		t.Fatalf("expected at least 1 terminal pane")
+	}
+
+	// 2) [5] 우클릭/선택 모달 활성 중 Ctrl+C -> 앱 종료 없이 모달만 닫기
+	application.openTerminalContextMenu(120, 8)
+	if application.state.Modal.Context == nil {
+		t.Fatalf("expected Context modal open")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Active() {
+		t.Fatalf("Ctrl+C on Context modal should only cancel modal (keep=%v quit=%v active=%v)", keep, application.quitRequested, application.state.Modal.Active())
+	}
+
+	// 3) CopyBufferView 활성 중 Ctrl+C -> 앱 종료 없이 CopyBufferView만 닫기
+	application.openCopyView(nil, "Terminal [5.1]", "hello world", false)
+	if application.state.Modal.CopyView == nil {
+		t.Fatalf("expected CopyView open")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.CopyView != nil {
+		t.Fatalf("Ctrl+C on CopyBufferView should only close CopyView")
+	}
+
+	// 4) 대시보드 포커스 복귀 후 ResizeMode에서 Ctrl+C -> 리사이즈 모드 해제 (종료 안 함)
+	application.state.FocusPanel(PanelContainers)
+	application.state.ResizeMode = true
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.ResizeMode {
+		t.Fatalf("Ctrl+C in ResizeMode should only exit ResizeMode")
+	}
+
+	// 5) 대시보드 일반 포커스에서 Ctrl+C -> 즉시 종료하지 않고 ConfirmQuitModal 표시
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Confirm == nil {
+		t.Fatalf("Ctrl+C on dashboard should open ConfirmQuitModal without exiting")
+	}
+
+	// 6) ConfirmQuitModal에서 Ctrl+C 연타 -> 취소 닫기 (여전히 종료 안 함)
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.quitRequested || application.state.Modal.Active() {
+		t.Fatalf("second Ctrl+C on ConfirmQuitModal should cancel modal without exiting")
+	}
+
+	// 7) 대시보드 Ctrl+C -> 'y' 확정 시 정상 종료 플래그 설정
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl))
+	if !keep || application.state.Modal.Confirm == nil {
+		t.Fatalf("expected ConfirmQuitModal open")
+	}
+	keep, _ = application.handleEvent(sim, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone))
+	if keep || !application.quitRequested {
+		t.Fatalf("expected clean quit after confirming modal (keep=%v quit=%v)", keep, application.quitRequested)
 	}
 }
