@@ -122,6 +122,6 @@
 
 ## 5. 전환 시 유의사항 (리스크 및 대응)
 
-1. **초기 패리티 이식 비용**: Python `v1.1.0`에 축적된 세밀한 운영 노하우(systemd 래퍼 스크립트·drop-in 역추적, `docker compose` 영속 레지스트리, 한글 2벌식 매핑, `DA2 61/65` 판별, `ControlMaster + Match !exec`)가 누락되지 않도록 [01-feature-parity-checklist.md](../specs/01-feature-parity-checklist.md) 와 [02-clipboard-and-ssh-bridge.md](../specs/02-clipboard-and-ssh-bridge.md) 를 기준으로 단계별 검증을 수행합니다.
+1. **초기 패리티 이식 비용**: Python `v1.1.0`에 축적된 세밀한 운영 노하우(systemd 래퍼 스크립트·drop-in 역추적, `docker compose` 영속 레지스트리, 한글 2벌식 매핑, `DA2 61/65` 판별, `ControlMaster + Match !exec`)가 누락되지 않도록 [03-feature-parity-checklist.md](03-feature-parity-checklist.md) 와 [02-clipboard-and-ssh-bridge.md](../specs/02-clipboard-and-ssh-bridge.md) 를 기준으로 단계별 검증을 수행합니다.
 2. **Docker SDK 바이너리 크기 관리**: 공식 `docker/docker/client`는 의존성이 커서 바이너리가 20MB+로 커질 수 있습니다. 필요한 엔드포인트가 제한적(`/containers/json`, `/containers/{id}/json`, `/images/json`, `/networks`, `/events`, `/containers/{id}/logs` 등 15개 내외)이므로 **Go 표준 `net/http` + Unix 도메인 소켓 경량 클라이언트**를 직접 구현하면 바이너리 크기를 **6~10MB 수준**으로 유지하면서 의존성 취약점(CVE) 표면적까지 최소화할 수 있습니다.
 3. **VT100 `vim`/마우스/대체 화면 호환성**: Python v1.1.0에서 해결한 `TERM=xterm-256color`, 대체 화면 버퍼(`?1049h`/`?1049l`), `ESC[2J` 클리어, `Ctrl+]`/`F4`/`F6`/`F7`/`F8`/`Shift+Alt+방향키` 최우선 가로채기, `exit` 시 즉시 패인 닫기 규칙을 Go `internal/terminal` 테스트 스위트로 의무 검증합니다.
