@@ -411,6 +411,9 @@ func (a *App) cancelActiveModal() {
 		return
 	}
 	if a.state.Modal.HasBlockingOverTerminal() {
+		if a.state.Modal.Load != nil {
+			a.state.LastImageLoadDir = a.state.Modal.Load.CurrentDir()
+		}
 		a.state.Modal.CloseOverlaysKeepStream()
 		a.state.PendingSelection = nil
 		a.state.ContextAllowFullScreen = false
@@ -541,6 +544,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 	case m.Load != nil:
 		keep, res := m.Load.HandleKey(ev)
 		if !keep {
+			a.state.LastImageLoadDir = m.Load.CurrentDir()
 			m.CloseOverlaysKeepStream()
 			if res != nil {
 				a.handleImageLoadSubmitted(*res)
@@ -573,6 +577,8 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 			m.Columns.HandleWheel(x, -1)
 		case m.Settings != nil:
 			m.Settings.HandleWheel(-1)
+		case m.Load != nil:
+			m.Load.HandleWheel(-scrollStep)
 		case m.Context != nil:
 			m.Context.HandleWheel(-1)
 		}
@@ -586,6 +592,8 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 			m.Columns.HandleWheel(x, 1)
 		case m.Settings != nil:
 			m.Settings.HandleWheel(1)
+		case m.Load != nil:
+			m.Load.HandleWheel(scrollStep)
 		case m.Context != nil:
 			m.Context.HandleWheel(1)
 		}
@@ -622,7 +630,14 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 	case m.Pull != nil:
 		m.Pull.HandleClick(x, y)
 	case m.Load != nil:
-		m.Load.HandleClick(x, y)
+		keep, res := m.Load.HandleClick(x, y)
+		if !keep {
+			a.state.LastImageLoadDir = m.Load.CurrentDir()
+			m.CloseOverlaysKeepStream()
+			if res != nil {
+				a.handleImageLoadSubmitted(*res)
+			}
+		}
 	case m.Context != nil:
 		keep, act := m.Context.HandleClick(x, y)
 		if !keep {

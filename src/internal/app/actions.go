@@ -537,7 +537,7 @@ func (a *App) startImagePull(fullRef string) {
 func (a *App) openImageLoadModal() {
 	a.state.Modal.CloseAll()
 	snap := a.store.Snapshot()
-	a.state.Modal.Load = ui.NewImageLoadModal(snap.Images)
+	a.state.Modal.Load = ui.NewImageLoadModal(snap.Images, a.state.LastImageLoadDir)
 }
 
 func (a *App) handleImageLoadSubmitted(res ui.ImageLoadResult) {
