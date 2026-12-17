@@ -7,6 +7,7 @@ STAGE_DIR := $(DIST_DIR)/stage
 
 VERSION ?= v2.1.0-dev
 BUILD_DATE ?= $(shell date +%Y.%m.%d)
+MAN_DATE := $(subst .,-,$(BUILD_DATE))
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.BuildDate=$(BUILD_DATE) -X main.Commit=$(COMMIT)
 
@@ -71,19 +72,24 @@ bundle: cross-build verify-static ## 4개 플랫폼 통합 번들(.tar.gz), inst
 		archive="$(DIST_DIR)/$(APP_NAME)-$${os}-$${arch}.tar.gz"; \
 		mkdir -p "$${pstage}/man/man1" "$${pstage}/man/man5"; \
 		install -m 0755 "$(RAW_DIR)/$(APP_NAME)-$${os}-$${arch}" "$${pstage}/$(APP_NAME)"; \
-		install -m 0644 "install/dockmon.completion" "$${pstage}/dockmon.completion"; \
-		install -m 0755 "install/dockmon.post-install" "$${pstage}/dockmon.post-install"; \
-		install -m 0644 "man/man1/dockmon.1" "$${pstage}/man/man1/dockmon.1"; \
-		install -m 0644 "man/man5/dockmon.conf.5" "$${pstage}/man/man5/dockmon.conf.5"; \
+		sed "s|^# @version : .*|# @version : $(VERSION)|" "install/dockmon.completion" > "$${pstage}/dockmon.completion"; \
+		chmod 0644 "$${pstage}/dockmon.completion"; \
+		sed 's|^readonly RELEASE_VERSION=".*"|readonly RELEASE_VERSION="$(VERSION)"|' "install/dockmon.post-install" > "$${pstage}/dockmon.post-install"; \
+		chmod 0755 "$${pstage}/dockmon.post-install"; \
+		sed '1s|^\(\.TH DOCKMON 1 \)".*" "dockmon .*" \(.*\)|\1"$(MAN_DATE)" "dockmon $(VERSION)" \2|' "man/man1/dockmon.1" > "$${pstage}/man/man1/dockmon.1"; \
+		chmod 0644 "$${pstage}/man/man1/dockmon.1"; \
+		sed '1s|^\(\.TH DOCKMON\.CONF 5 \)".*" "dockmon .*" \(.*\)|\1"$(MAN_DATE)" "dockmon $(VERSION)" \2|' "man/man5/dockmon.conf.5" > "$${pstage}/man/man5/dockmon.conf.5"; \
+		chmod 0644 "$${pstage}/man/man5/dockmon.conf.5"; \
 		echo "Packaging $${archive} ..."; \
 		tar -czf "$${archive}" -C "$${pstage}" .; \
 	done
-	@install -m 0755 "scripts/install-dockmon.sh" "$(DIST_DIR)/install-dockmon.sh"
+	@sed 's|^readonly RELEASE_VERSION=".*"|readonly RELEASE_VERSION="$(VERSION)"|' "scripts/install-dockmon.sh" > "$(DIST_DIR)/install-dockmon.sh"
+	@chmod 0755 "$(DIST_DIR)/install-dockmon.sh"
 	@rm -rf $(RAW_DIR) $(STAGE_DIR)
 	@(cd $(DIST_DIR) && (sha256sum $(APP_NAME)-*.tar.gz install-dockmon.sh > SHA256SUMS 2>/dev/null || shasum -a 256 $(APP_NAME)-*.tar.gz install-dockmon.sh > SHA256SUMS))
 	@cat $(DIST_DIR)/SHA256SUMS
 
-verify-bundle: ## 생성된 번들(.tar.gz) 내부 파일 구조·권한 및 SHA256SUMS 검증
+verify-bundle: ## 생성된 번들(.tar.gz) 내부 구조·Release 버전 일치 및 SHA256SUMS 검증
 	@for platform in $(PLATFORMS); do \
 		os="$${platform%/*}"; \
 		arch="$${platform#*/}"; \
@@ -93,8 +99,13 @@ verify-bundle: ## 생성된 번들(.tar.gz) 내부 파일 구조·권한 및 SHA
 		for req in "./dockmon" "./dockmon.completion" "./dockmon.post-install" "./man/man1/dockmon.1" "./man/man5/dockmon.conf.5"; do \
 			printf '%s\n' "$${list}" | grep -qx "$${req}" || { echo "FAIL: $${archive} missing $${req}" >&2; exit 1; }; \
 		done; \
-		echo "Verified bundle structure: $${archive}"; \
+		tar -xOzf "$${archive}" ./dockmon.completion | grep -qx "# @version : $(VERSION)" || { echo "FAIL: $${archive} dockmon.completion version mismatch (want $(VERSION))" >&2; exit 1; }; \
+		tar -xOzf "$${archive}" ./dockmon.post-install | grep -qx 'readonly RELEASE_VERSION="$(VERSION)"' || { echo "FAIL: $${archive} dockmon.post-install version mismatch (want $(VERSION))" >&2; exit 1; }; \
+		tar -xOzf "$${archive}" ./man/man1/dockmon.1 | head -n 1 | grep -q '"dockmon $(VERSION)"' || { echo "FAIL: $${archive} dockmon.1 version mismatch (want $(VERSION))" >&2; exit 1; }; \
+		tar -xOzf "$${archive}" ./man/man5/dockmon.conf.5 | head -n 1 | grep -q '"dockmon $(VERSION)"' || { echo "FAIL: $${archive} dockmon.conf.5 version mismatch (want $(VERSION))" >&2; exit 1; }; \
+		echo "Verified bundle structure & version ($(VERSION)): $${archive}"; \
 	done
+	@grep -qx 'readonly RELEASE_VERSION="$(VERSION)"' "$(DIST_DIR)/install-dockmon.sh" || { echo "FAIL: install-dockmon.sh version mismatch (want $(VERSION))" >&2; exit 1; }
 	@(cd $(DIST_DIR) && (sha256sum -c SHA256SUMS 2>/dev/null || shasum -a 256 -c SHA256SUMS))
 
 clean: ## 빌드 산출물 및 커버리지 파일 정리
