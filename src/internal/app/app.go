@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +37,7 @@ type Options struct {
 	ConfigManager    *config.Manager
 	VersionTitle     string
 	ShortTitle       string
+	Hostname         string
 	Screen           tcell.Screen
 	ShellCmd         string
 	TerminalFactory  terminal.PaneFactory
@@ -52,6 +55,7 @@ type App struct {
 	cfgMgr             *config.Manager
 	versionTitle       string
 	shortTitle         string
+	hostname           string
 	customScreen       tcell.Screen
 	activeScreen       tcell.Screen
 	renderer           *ui.Renderer
@@ -88,11 +92,18 @@ func NewApp(opts Options) (*App, error) {
 			ptr = input.NewTTYPointerWriter()
 		}
 	}
+	hostname := strings.TrimSpace(opts.Hostname)
+	if hostname == "" {
+		if h, err := os.Hostname(); err == nil {
+			hostname = strings.TrimSpace(h)
+		}
+	}
 	a := &App{
 		store:              opts.Store,
 		cfgMgr:             opts.ConfigManager,
 		versionTitle:       opts.VersionTitle,
 		shortTitle:         opts.ShortTitle,
+		hostname:           hostname,
 		customScreen:       opts.Screen,
 		renderer:           ui.NewRenderer(gen.Theme),
 		state:              NewState(),
@@ -270,6 +281,7 @@ func (a *App) renderFrame(screen tcell.Screen) {
 	rs := ui.RenderState{
 		VersionTitle:     a.versionTitle,
 		ShortTitle:       a.shortTitle,
+		Hostname:         a.hostname,
 		Config:           gen,
 		Snapshot:         snap,
 		EventsLive:       a.store.EventsLive(),

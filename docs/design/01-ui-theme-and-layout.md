@@ -19,6 +19,7 @@
 | :--- | :--- | :--- | :--- |
 | `Base` | 기본 텍스트(터미널 배경 투명 호환) | `#c0caf5` | Default |
 | `Header` | 최상단 타이틀 바 | `#1a1b26` / `#7aa2f7` | Teal / Black |
+| `HeaderHost` | 상단 헤더 `@<hostname>` 강조 | `#1a1b26` / `#e0af68` (Bold) | Teal / Yellow (Bold) |
 | `HeaderIssues` | 우측 상단 `Issues` 배지 | `#f7768e` / `#ffffff` (Bold) | Maroon / White (Bold) |
 | `BorderFocus` | 포커스된 패널 테두리 | `#7dcfff` (Bold) | Aqua (Bold) |
 | `Border` | 비포커스 패널 테두리 | `#414868` | Gray |
@@ -37,7 +38,7 @@
 
 ```text
 +-------------------------------------------------------------------------------+
-| dockmon v2.0.5 | Mode: Rootful | Events: LIVE      [ Issues ] | 2026-12-17    |
+| dockmon v2.0.5 | @prod-web-01 | Mode: Rootful | LIVE  [ Issues ] | 2026-12-17 |
 +-----------------------------------------+-------------------------------------+
 | ╭─ [1] CONTAINERS (N) ─ [2] IMAGES (M) ─╮ ╭─ [5.1] TERMINAL (bash) ─[─][│]──╮ |
 | │ NAMES   STATUS   IMAGE   PORTS  ...   │ │ [directory] ~                   │ |
