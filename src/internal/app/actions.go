@@ -14,8 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -531,6 +534,250 @@ func (a *App) startImagePull(fullRef string) {
 	}()
 }
 
+func (a *App) openImageLoadModal() {
+	a.state.Modal.CloseAll()
+	snap := a.store.Snapshot()
+	a.state.Modal.Load = ui.NewImageLoadModal(snap.Images)
+}
+
+func (a *App) handleImageLoadSubmitted(res ui.ImageLoadResult) {
+	if res.Duplicate != nil && res.TagFullRef != "" {
+		lines := []string{
+			fmt.Sprintf("아카이브 파일: %s", res.ArchivePath),
+			fmt.Sprintf("추가 부여 태그: %s", res.TagFullRef),
+			fmt.Sprintf("중복 알림: 로컬에 동일 태그 이미지(ID: %s, %s)가 이미 존재합니다.", res.Duplicate.IDShort, res.Duplicate.GetField("DISK_USAGE")),
+			"",
+			"계속 등록(Load) 및 태그 덮어쓰기를 진행하시겠습니까?",
+		}
+		a.state.Modal.CloseAll()
+		a.state.Modal.Confirm = ui.NewConfirmActionModal(
+			"CONFIRM IMAGE LOAD",
+			lines,
+			"등록 진행",
+			"취소",
+			true,
+			func() {
+				a.startImageLoad(res)
+			},
+		)
+		return
+	}
+	a.startImageLoad(res)
+}
+
+type uploadProgressReader struct {
+	r          io.Reader
+	total      int64
+	sent       int64
+	lastReport time.Time
+	onProgress func(sent, total int64)
+}
+
+func (u *uploadProgressReader) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	if n > 0 {
+		u.sent += int64(n)
+		now := time.Now()
+		if u.onProgress != nil && (u.lastReport.IsZero() || now.Sub(u.lastReport) >= 80*time.Millisecond || (u.total > 0 && u.sent >= u.total)) {
+			u.lastReport = now
+			u.onProgress(u.sent, u.total)
+		}
+	}
+	return n, err
+}
+
+func formatTransferMiB(b int64) string {
+	const mib = 1024.0 * 1024.0
+	if b >= 1024*1024 {
+		return fmt.Sprintf("%.1f MiB", float64(b)/mib)
+	}
+	if b >= 1024 {
+		return fmt.Sprintf("%.1f KiB", float64(b)/1024.0)
+	}
+	return fmt.Sprintf("%d B", b)
+}
+
+func (a *App) startImageLoad(res ui.ImageLoadResult) {
+	if a.state.ActiveFocus == PanelTerminal {
+		a.state.FocusPanel(a.state.TopActiveTab)
+	}
+	a.state.Modal.CloseAll()
+	streamCtx, cancel := context.WithCancel(a.runCtx)
+	baseName := filepath.Base(res.ArchivePath)
+	sm := ui.NewStreamModal(
+		"LOAD IMAGE: "+baseName,
+		fmt.Sprintf("Docker Engine API /images/load (%s)", res.ArchivePath),
+		cancel,
+		a.notifyRender,
+	)
+	sm.SetStatusBadge("LOADING")
+	a.state.Modal.Stream = sm
+
+	a.bgWg.Add(1)
+	go func() {
+		defer a.bgWg.Done()
+		client := a.store.Collector().Client()
+
+		f, err := os.Open(res.ArchivePath)
+		if err != nil {
+			sm.MarkDone(false, fmt.Sprintf("\x1b[31m[ERROR] 아카이브 파일 열기 실패: %v\x1b[0m", err))
+			a.postActionResult(fmt.Sprintf("이미지 등록 실패 (%s)", baseName), false)
+			return
+		}
+		defer func() {
+			if closeErr := f.Close(); closeErr != nil {
+				sm.AppendLine(fmt.Sprintf("\x1b[33m[WARN] 파일 닫기 경고: %v\x1b[0m", closeErr))
+			}
+		}()
+
+		beforeIDs := make(map[string]struct{})
+		if res.TagRepo != "" {
+			if beforeImgs, listErr := client.ListImages(streamCtx, true); listErr == nil {
+				for _, img := range beforeImgs {
+					beforeIDs[img.ID] = struct{}{}
+				}
+			}
+		}
+
+		pr := &uploadProgressReader{
+			r:     f,
+			total: res.SizeBytes,
+			onProgress: func(sent, total int64) {
+				if total > 0 {
+					pct := float64(sent) * 100.0 / float64(total)
+					if pct > 100.0 {
+						pct = 100.0
+					}
+					sm.UpsertLayerLine(
+						"upload",
+						fmt.Sprintf("upload: %s / %s (%.1f%%)", formatTransferMiB(sent), formatTransferMiB(total), pct),
+					)
+				} else {
+					sm.UpsertLayerLine("upload", fmt.Sprintf("upload: %s", formatTransferMiB(sent)))
+				}
+			},
+		}
+
+		rc, err := client.LoadImage(streamCtx, pr)
+		if err != nil {
+			sm.MarkDone(false, fmt.Sprintf("\x1b[31m[ERROR] 이미지 Load 요청 실패: %v\x1b[0m", err))
+			a.postActionResult(fmt.Sprintf("이미지 등록 실패 (%s)", baseName), true)
+			return
+		}
+
+		var loadErrMsg string
+		var loadedRefs []string
+		scanner := bufio.NewScanner(rc)
+		scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+		for scanner.Scan() {
+			rawLine := bytes.TrimSpace(scanner.Bytes())
+			if len(rawLine) == 0 {
+				continue
+			}
+			var msg struct {
+				ID          string `json:"id"`
+				Status      string `json:"status"`
+				Progress    string `json:"progress"`
+				Stream      string `json:"stream"`
+				Error       string `json:"error"`
+				ErrorDetail struct {
+					Message string `json:"message"`
+				} `json:"errorDetail"`
+			}
+			if uErr := json.Unmarshal(rawLine, &msg); uErr != nil {
+				sm.AppendLine(string(rawLine))
+				continue
+			}
+			errTxt := strings.TrimSpace(msg.Error)
+			if errTxt == "" {
+				errTxt = strings.TrimSpace(msg.ErrorDetail.Message)
+			}
+			if errTxt != "" {
+				loadErrMsg = errTxt
+				sm.AppendLine("\x1b[31m[ERROR] " + errTxt + "\x1b[0m")
+				continue
+			}
+			if msg.Stream != "" {
+				for _, ln := range strings.Split(strings.TrimRight(msg.Stream, "\r\n"), "\n") {
+					clean := strings.TrimRight(ln, "\r")
+					if clean == "" {
+						continue
+					}
+					sm.AppendLine(clean)
+					if ref := docker.ParseLoadedImageRef(clean); ref != "" {
+						loadedRefs = append(loadedRefs, ref)
+					}
+				}
+				continue
+			}
+			line := msg.Status
+			if msg.ID != "" {
+				line = fmt.Sprintf("%s: %s", msg.ID, msg.Status)
+			}
+			if msg.Progress != "" {
+				line += " " + msg.Progress
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if msg.ID != "" {
+				sm.UpsertLayerLine(msg.ID, line)
+			} else {
+				sm.AppendLine(line)
+			}
+		}
+		scanErr := scanner.Err()
+		closeErr := rc.Close()
+
+		if streamCtx.Err() != nil {
+			return
+		}
+		if loadErrMsg != "" || scanErr != nil || closeErr != nil {
+			if loadErrMsg == "" && scanErr != nil {
+				loadErrMsg = scanErr.Error()
+			}
+			if loadErrMsg == "" && closeErr != nil {
+				loadErrMsg = closeErr.Error()
+			}
+			sm.MarkDone(false, fmt.Sprintf("\x1b[31m이미지 등록 실패: %s\x1b[0m", loadErrMsg))
+			a.postActionResult(fmt.Sprintf("이미지 등록 실패: %s", baseName), true)
+			return
+		}
+
+		// 선택적 추가 태그 지정이 입력된 경우 로드된 이미지에 자동 태깅
+		if res.TagRepo != "" {
+			targetSrc := ""
+			if len(loadedRefs) > 0 {
+				targetSrc = loadedRefs[0]
+			} else if afterImgs, listErr := client.ListImages(streamCtx, true); listErr == nil {
+				for _, img := range afterImgs {
+					if _, existed := beforeIDs[img.ID]; !existed {
+						targetSrc = img.ID
+						break
+					}
+				}
+			}
+			if targetSrc == "" {
+				sm.AppendLine("\x1b[33m[WARN] 로드된 이미지 ID를 식별하지 못해 추가 태그를 건너뛰었습니다.\x1b[0m")
+			} else if tagErr := client.TagImage(streamCtx, targetSrc, res.TagRepo, res.TagName); tagErr != nil {
+				sm.MarkDone(false, fmt.Sprintf("\x1b[31m이미지는 로드되었으나 태그 부여 실패(%s): %v\x1b[0m", res.TagFullRef, tagErr))
+				a.postActionResult(fmt.Sprintf("이미지 로드 완료, 태그 부여 실패 (%s)", res.TagFullRef), true)
+				return
+			} else {
+				sm.AppendLine(fmt.Sprintf("\x1b[32m[TAG] %s -> %s\x1b[0m", targetSrc, res.TagFullRef))
+				loadedRefs = append(loadedRefs, res.TagFullRef)
+			}
+		}
+
+		doneLabel := baseName
+		if len(loadedRefs) > 0 {
+			doneLabel = strings.Join(loadedRefs, ", ")
+		}
+		sm.MarkDone(true, fmt.Sprintf("\x1b[32m✓ 로컬 이미지 등록 완료: %s\x1b[0m", doneLabel))
+		a.postActionResult(fmt.Sprintf("로컬 이미지 등록 완료: %s", doneLabel), true)
+	}()
+}
+
 func (a *App) cleanupFailedPullArtifacts(beforeIDs map[string]struct{}) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -836,6 +1083,7 @@ func (a *App) openContextMenu(x, y int) {
 		}
 		items = []ui.ContextMenuItem{
 			{Key: 'p', Label: "[P] Pull Image", Enabled: true, Action: func() { a.openImagePullModal() }},
+			{Key: 'l', Label: "[L] Load Local Image (.tar)", Enabled: true, Action: func() { a.openImageLoadModal() }},
 			{Key: 'd', Label: "[D] Delete Image", Enabled: canDel, Danger: true, Action: func() { a.handleImageDelete() }},
 			{Key: 't', Label: "[t] Toggle Tree / Flat", Enabled: true, Action: func() { a.state.ImageTreeMode = !a.state.ImageTreeMode }},
 			{Key: 'i', Label: "[Enter] Inspect", Enabled: hasSel, Action: func() { a.openInspectSelected() }},

@@ -567,3 +567,117 @@ func TestImagePullValidationDeleteAndDemuxLogReader(t *testing.T) {
 		t.Fatalf("demuxed lines = %v", lines)
 	}
 }
+
+func TestValidateImageLoadPathTagCompleteAndClientAPI(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	imgTar := filepath.Join(tmpDir, "my-custom-app.tar.gz")
+	imgTar2 := filepath.Join(tmpDir, "my-custom-api.tar")
+	emptyFile := filepath.Join(tmpDir, "empty.tar")
+	if err := os.WriteFile(imgTar, []byte("fake tar archive payload"), 0o644); err != nil {
+		t.Fatalf("write imgTar: %v", err)
+	}
+	if err := os.WriteFile(imgTar2, []byte("fake tar payload 2"), 0o644); err != nil {
+		t.Fatalf("write imgTar2: %v", err)
+	}
+	if err := os.WriteFile(emptyFile, nil, 0o644); err != nil {
+		t.Fatalf("write emptyFile: %v", err)
+	}
+
+	// docker load -i 접두어 및 따옴표 자동 제거 검증
+	absPath, sz, err := ValidateImageLoadPath("docker load -i '" + imgTar + "'")
+	if err != nil || absPath != imgTar || sz <= 0 {
+		t.Fatalf("ValidateImageLoadPath(valid) = (%q, %d, %v)", absPath, sz, err)
+	}
+	if _, _, err := ValidateImageLoadPath(tmpDir); !errors.Is(err, ErrInvalidImagePath) {
+		t.Errorf("ValidateImageLoadPath(dir) = %v, want ErrInvalidImagePath", err)
+	}
+	if _, _, err := ValidateImageLoadPath(emptyFile); !errors.Is(err, ErrInvalidImagePath) {
+		t.Errorf("ValidateImageLoadPath(empty) = %v, want ErrInvalidImagePath", err)
+	}
+	if _, _, err := ValidateImageLoadPath(filepath.Join(tmpDir, "missing.tar")); !errors.Is(err, ErrInvalidImagePath) {
+		t.Errorf("ValidateImageLoadPath(missing) = %v, want ErrInvalidImagePath", err)
+	}
+
+	// 선택적 태그 검증
+	if full, repo, tag, err := ValidateImageTagRef(""); err != nil || full != "" || repo != "" || tag != "" {
+		t.Errorf("ValidateImageTagRef(empty) = (%q,%q,%q,%v)", full, repo, tag, err)
+	}
+	if full, repo, tag, err := ValidateImageTagRef("internal.corp/app:1.2.3"); err != nil || full != "internal.corp/app:1.2.3" || repo != "internal.corp/app" || tag != "1.2.3" {
+		t.Errorf("ValidateImageTagRef(valid) = (%q,%q,%q,%v)", full, repo, tag, err)
+	}
+	if _, _, _, err := ValidateImageTagRef("app@sha256:abcdef"); !errors.Is(err, ErrInvalidImageRef) {
+		t.Errorf("ValidateImageTagRef(digest) = %v, want ErrInvalidImageRef", err)
+	}
+
+	// Tab 경로 자동완성 LCP 및 후보 검증
+	completed, cands := CompleteLocalFilePath(filepath.Join(tmpDir, "my-c"))
+	if completed != filepath.Join(tmpDir, "my-custom-ap") || len(cands) != 2 {
+		t.Fatalf("CompleteLocalFilePath = (%q, %v)", completed, cands)
+	}
+	completedSingle, candsSingle := CompleteLocalFilePath(filepath.Join(tmpDir, "my-custom-app"))
+	if completedSingle != imgTar || len(candsSingle) != 1 {
+		t.Fatalf("CompleteLocalFilePath(single) = (%q, %v)", completedSingle, candsSingle)
+	}
+
+	// Loaded image / Loaded image ID 파싱 검증
+	if got := ParseLoadedImageRef("Loaded image: myorg/app:1.0\n"); got != "myorg/app:1.0" {
+		t.Errorf("ParseLoadedImageRef(tag) = %q", got)
+	}
+	if got := ParseLoadedImageRef("Loaded image ID: sha256:1234567890ab"); got != "sha256:1234567890ab" {
+		t.Errorf("ParseLoadedImageRef(id) = %q", got)
+	}
+
+	// LoadImage + TagImage HTTP API 테스트
+	var gotLoadContentType string
+	var gotLoadBody []byte
+	var gotTagPath, gotTagRepo, gotTagName string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/images/load":
+			gotLoadContentType = r.Header.Get("Content-Type")
+			raw, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				t.Errorf("read load body: %v", readErr)
+			}
+			gotLoadBody = raw
+			w.Header().Set("Content-Type", "application/json")
+			if _, wErr := w.Write([]byte(`{"stream":"Loaded image: myorg/app:1.0\n"}` + "\n")); wErr != nil {
+				t.Errorf("write load resp: %v", wErr)
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tag"):
+			gotTagPath = r.URL.Path
+			gotTagRepo = r.URL.Query().Get("repo")
+			gotTagName = r.URL.Query().Get("tag")
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClientWithHTTP(srv.URL, srv.Client())
+	rc, err := cli.LoadImage(context.Background(), strings.NewReader("tar-bytes"))
+	if err != nil {
+		t.Fatalf("LoadImage error: %v", err)
+	}
+	respBytes, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read LoadImage response: %v", err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatalf("close LoadImage response: %v", err)
+	}
+	if gotLoadContentType != "application/x-tar" || string(gotLoadBody) != "tar-bytes" || !strings.Contains(string(respBytes), "Loaded image: myorg/app:1.0") {
+		t.Fatalf("LoadImage unexpected: ct=%q body=%q resp=%q", gotLoadContentType, string(gotLoadBody), string(respBytes))
+	}
+
+	if err := cli.TagImage(context.Background(), "myorg/app:1.0", "internal.corp/app", "v2"); err != nil {
+		t.Fatalf("TagImage error: %v", err)
+	}
+	if !strings.Contains(gotTagPath, "/tag") || gotTagRepo != "internal.corp/app" || gotTagName != "v2" {
+		t.Fatalf("TagImage unexpected: path=%q repo=%q tag=%q", gotTagPath, gotTagRepo, gotTagName)
+	}
+}

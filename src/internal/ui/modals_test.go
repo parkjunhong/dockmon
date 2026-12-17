@@ -10,6 +10,8 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -226,5 +228,53 @@ func TestANSISGRParserAndStreamModalConcurrency(t *testing.T) {
 	}
 	if !strings.Contains(sm.PlainText(), "layer1: Downloading") {
 		t.Errorf("PlainText missing layer line")
+	}
+}
+
+func TestImageLoadModalEditingAutocompleteAndSubmit(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	archivePath := filepath.Join(tmpDir, "custom-service.tar.gz")
+	if err := os.WriteFile(archivePath, []byte("tar-archive-content"), 0o644); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+
+	existing := []docker.ImageRecord{
+		{IDShort: "aaa111", Repository: "myorg/svc", Tag: "1.0"},
+	}
+	modal := NewImageLoadModal(existing)
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 30)
+
+	// 접두어 입력 후 Tab 자동완성으로 전체 파일명 완성 확인
+	prefix := filepath.Join(tmpDir, "custom-")
+	for _, r := range prefix {
+		modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
+
+	keep, res := modal.HandleKey(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	if !keep || res != nil || modal.PathValue != archivePath {
+		t.Fatalf("Tab autocomplete failed: keep=%v path=%q want=%q", keep, modal.PathValue, archivePath)
+	}
+
+	// ↓로 선택적 태그 필드 이동 후 중복 태그 입력 -> Enter 제출
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone))
+	for _, r := range "myorg/svc:1.0" {
+		modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
+
+	keep, res = modal.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if keep || res == nil {
+		t.Fatalf("ImageLoadModal Enter submit failed: keep=%v res=%+v err=%q", keep, res, modal.ErrorMsg)
+	}
+	if res.ArchivePath != archivePath || res.TagFullRef != "myorg/svc:1.0" || res.Duplicate == nil {
+		t.Fatalf("unexpected ImageLoadResult: %+v", res)
 	}
 }
