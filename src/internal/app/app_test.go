@@ -746,7 +746,11 @@ func TestAppImageLoadE2E(t *testing.T) {
 	defer srv.Close()
 
 	tmpDir := t.TempDir()
-	archivePath := filepath.Join(tmpDir, "internal-app.tar")
+	imagesDir := filepath.Join(tmpDir, "archives")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatalf("mkdir imagesDir: %v", err)
+	}
+	archivePath := filepath.Join(imagesDir, "internal-app.tar")
 	if err := os.WriteFile(archivePath, []byte("mock-docker-save-tar"), 0o644); err != nil {
 		t.Fatalf("write archive: %v", err)
 	}
@@ -783,25 +787,34 @@ func TestAppImageLoadE2E(t *testing.T) {
 	}
 	application.runCtx = context.Background()
 	application.activeScreen = sim
+	application.state.LastImageLoadDir = tmpDir
 
-	// 1) [2] IMAGES 포커스 후 'l' 키 -> ImageLoadModal 오픈
+	// 1) [2] IMAGES 포커스 후 'l' 키 -> 파일탐색기형 ImageLoadModal 오픈 (tmpDir에서 시작)
 	application.state.FocusPanel(PanelImages)
 	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, 'l', tcell.ModNone))
-	if application.state.Modal.Load == nil {
-		t.Fatalf("pressing 'l' in [2] IMAGES should open ImageLoadModal")
+	if application.state.Modal.Load == nil || application.state.Modal.Load.CurrentDir() != tmpDir {
+		t.Fatalf("pressing 'l' in [2] IMAGES should open file explorer at %q", tmpDir)
 	}
 
-	// 2) 아카이브 경로 및 선택 태그 입력 후 Enter -> StreamModal 오픈 및 Load+Tag API 실행
-	for _, r := range archivePath {
-		dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	// 2) 마우스 휠로 archives/ 선택 -> Enter 진입 -> ↓로 internal-app.tar 선택 -> Enter(확인 단계)
+	dispatchEventKeep(application, sim, tcell.NewEventMouse(10, 10, tcell.WheelDown, tcell.ModNone))
+	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if application.state.Modal.Load.CurrentDir() != imagesDir {
+		t.Fatalf("expected file explorer to enter %q, got %q", imagesDir, application.state.Modal.Load.CurrentDir())
 	}
 	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone))
+	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+
+	// 3) 확인 단계에서 선택 태그 입력 후 Enter -> StreamModal 오픈 및 Load+Tag API 실행
 	for _, r := range "myorg/custom:2.0.4" {
 		dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 	}
 	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 	if application.state.Modal.Load != nil || application.state.Modal.Stream == nil {
 		t.Fatalf("submitting ImageLoadModal should open StreamModal")
+	}
+	if application.state.LastImageLoadDir != imagesDir {
+		t.Fatalf("LastImageLoadDir = %q, want %q", application.state.LastImageLoadDir, imagesDir)
 	}
 
 	application.bgWg.Wait()

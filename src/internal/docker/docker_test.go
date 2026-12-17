@@ -681,3 +681,96 @@ func TestValidateImageLoadPathTagCompleteAndClientAPI(t *testing.T) {
 		t.Fatalf("TagImage unexpected: path=%q repo=%q tag=%q", gotTagPath, gotTagRepo, gotTagName)
 	}
 }
+
+func TestListLocalDirEntriesSortingAndFilters(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	subDirB := filepath.Join(tmpDir, "z-dir")
+	subDirA := filepath.Join(tmpDir, "AlphaDir")
+	hiddenDir := filepath.Join(tmpDir, ".hidden-dir")
+	for _, d := range []string{subDirB, subDirA, hiddenDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	files := map[string]string{
+		"beta.tar.gz": "archive-data-12345",
+		"alpha.txt":   "plain-text",
+		".secret.tar": "hidden-archive",
+		"Service.TAR": "upper-archive",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	linkDir := filepath.Join(tmpDir, "link-to-dir")
+	if err := os.Symlink(subDirA, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// 1) 기본(숨김 제외, 전체 파일): .. -> 디렉토리(알파벳순, 심볼릭 링크 디렉토리 포함) -> 파일(알파벳순)
+	absDir, entries, err := ListLocalDirEntries(tmpDir, false, false, "")
+	if err != nil {
+		t.Fatalf("ListLocalDirEntries default error: %v", err)
+	}
+	if absDir != tmpDir {
+		t.Fatalf("absDir = %q, want %q", absDir, tmpDir)
+	}
+	wantNames := []string{"..", "AlphaDir", "link-to-dir", "z-dir", "alpha.txt", "beta.tar.gz", "Service.TAR"}
+	if len(entries) != len(wantNames) {
+		t.Fatalf("len(entries) = %d, want %d (%+v)", len(entries), len(wantNames), entries)
+	}
+	for i, want := range wantNames {
+		if entries[i].Name != want {
+			t.Errorf("entries[%d].Name = %q, want %q", i, entries[i].Name, want)
+		}
+	}
+	if !entries[0].IsParent || !entries[0].IsDir {
+		t.Errorf("first entry must be parent dir: %+v", entries[0])
+	}
+	if !entries[2].IsDir || !entries[2].IsSymlink {
+		t.Errorf("symlink to dir must be marked IsDir && IsSymlink: %+v", entries[2])
+	}
+	if !entries[5].IsArchive || !entries[6].IsArchive || entries[4].IsArchive {
+		t.Errorf("IsArchive flags unexpected: txt=%v gz=%v tar=%v", entries[4].IsArchive, entries[5].IsArchive, entries[6].IsArchive)
+	}
+
+	// 2) 숨김 표시 + 아카이브 전용 필터
+	_, archEntries, err := ListLocalDirEntries(tmpDir, true, true, "")
+	if err != nil {
+		t.Fatalf("ListLocalDirEntries archiveOnly error: %v", err)
+	}
+	for _, e := range archEntries {
+		if !e.IsDir && !e.IsArchive {
+			t.Errorf("archiveOnly included non-archive file: %+v", e)
+		}
+	}
+	foundHiddenArchive := false
+	for _, e := range archEntries {
+		if e.Name == ".secret.tar" {
+			foundHiddenArchive = true
+		}
+	}
+	if !foundHiddenArchive {
+		t.Errorf("showHidden=true should include .secret.tar")
+	}
+
+	// 3) 대소문자 무시 이름 검색 필터
+	_, filtered, err := ListLocalDirEntries(tmpDir, false, false, "serv")
+	if err != nil {
+		t.Fatalf("ListLocalDirEntries filter error: %v", err)
+	}
+	if len(filtered) != 2 || filtered[0].Name != ".." || filtered[1].Name != "Service.TAR" {
+		t.Fatalf("filtered entries unexpected: %+v", filtered)
+	}
+
+	// 4) ResolveBrowseStartDir 폴백 검증
+	if got := ResolveBrowseStartDir(filepath.Join(tmpDir, "missing-dir")); got == "" {
+		t.Errorf("ResolveBrowseStartDir fallback returned empty path")
+	}
+	if got := ResolveBrowseStartDir(tmpDir); got != tmpDir {
+		t.Errorf("ResolveBrowseStartDir(valid) = %q, want %q", got, tmpDir)
+	}
+}
