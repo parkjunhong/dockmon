@@ -10,6 +10,7 @@ package ui
 
 import (
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -59,6 +60,7 @@ type HitAreas struct {
 type RenderState struct {
 	VersionTitle     string
 	ShortTitle       string
+	Hostname         string
 	Config           config.GeneralConfig
 	Snapshot         docker.MonitorSnapshot
 	EventsLive       bool
@@ -186,6 +188,21 @@ func (r *Renderer) Render(screen tcell.Screen, rs RenderState) RenderResult {
 	}
 }
 
+// FormatShortHostname은 상단 헤더 표기를 위해 호스트명을 정제하고 FQDN인 경우 짧은 호스트명만 추출합니다.
+func FormatShortHostname(raw string) string {
+	clean := SanitizeText(strings.TrimSpace(raw))
+	if clean == "" {
+		return ""
+	}
+	if net.ParseIP(clean) != nil {
+		return clean
+	}
+	if dot := strings.IndexByte(clean, '.'); dot > 0 {
+		return clean[:dot]
+	}
+	return clean
+}
+
 func (r *Renderer) renderHeader(screen tcell.Screen, rect PanelRect, rs RenderState, hits *HitAreas) {
 	runState := "RUN"
 	if rs.Paused {
@@ -209,6 +226,14 @@ func (r *Renderer) renderHeader(screen tcell.Screen, rect PanelRect, rs RenderSt
 		shortTitle = fullTitle
 	}
 
+	shortHost := FormatShortHostname(rs.Hostname)
+	hostToken := ""
+	hostSeg := ""
+	if shortHost != "" {
+		hostToken = "@" + shortHost
+		hostSeg = " | " + hostToken
+	}
+
 	rightTS := SanitizeText(rs.Snapshot.Timestamp) + " "
 	issuesLbl := " Issues "
 	issuesPrefix := issuesLbl + " | "
@@ -220,12 +245,14 @@ func (r *Renderer) renderHeader(screen tcell.Screen, rect PanelRect, rs RenderSt
 	rest := fmt.Sprintf(" | Mode: %s%s | Events: %s | Refresh: %.1fs [%s]",
 		SanitizeText(modeLabel), rkSuffix, eventsState, rs.IntervalSec, runState)
 
+	// 폭이 충분할 때만 전체 버전 메타를 사용하고, 부족하면 ShortTitle로 우선 축약해 @hostname과 Issues를 보존합니다.
 	titleStr := shortTitle
-	if DisplayWidth(" "+fullTitle+rest)+DisplayWidth(rightTS)+1 <= rect.W {
+	if DisplayWidth(" "+fullTitle+hostSeg+rest)+1+DisplayWidth(issuesPrefix)+DisplayWidth(rightTS) <= rect.W {
 		titleStr = fullTitle
 	}
 
-	left := " " + titleStr + rest
+	leftPrefix := " " + titleStr
+	left := leftPrefix + hostSeg + rest
 	if rs.Snapshot.Error != "" {
 		errTag := " | ERR: " + SanitizeText(rs.Snapshot.Error)
 		left = TruncateDisplay(left+errTag, maxInt(10, rect.W-DisplayWidth(rightTS)-1), "…")
@@ -240,12 +267,22 @@ func (r *Renderer) renderHeader(screen tcell.Screen, rect PanelRect, rs RenderSt
 	line := left + strings.Repeat(" ", gap) + right
 
 	hdrStyle := r.theme.Header
+	hostStyle := r.theme.HeaderHost
 	if !rs.Snapshot.DockerOK {
 		hdrStyle = r.theme.HeaderErr
+		hostStyle = r.theme.HeaderHostErr
 	}
 	DrawString(screen, rect.X, rect.Y, PadDisplay(line, rect.W), hdrStyle)
 	DrawString(screen, rect.X+1, rect.Y, titleStr, hdrStyle.Underline(true))
 	hits.TitleSpan = Span{StartX: rect.X + 1, EndX: rect.X + 1 + DisplayWidth(titleStr)}
+
+	if hostToken != "" {
+		hostX := rect.X + DisplayWidth(leftPrefix) + DisplayWidth(" | ")
+		availHostW := maxInt(0, rect.X+minInt(rect.W, DisplayWidth(left))-hostX)
+		if availHostW > 0 {
+			DrawString(screen, hostX, rect.Y, TruncateDisplay(hostToken, availHostW, "…"), hostStyle)
+		}
+	}
 
 	if showIssues {
 		issuesX := rect.X + DisplayWidth(left) + gap

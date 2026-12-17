@@ -216,3 +216,71 @@ func TestRendererFourPanelsAndFooterBadgePriority(t *testing.T) {
 		t.Errorf("narrow footer should shrink or hide author email first: %q", footerNarrow)
 	}
 }
+
+func TestHeaderHostnameFormatAndResponsiveShrink(t *testing.T) {
+	t.Parallel()
+
+	if got := FormatShortHostname("prod-web-01.internal.corp"); got != "prod-web-01" {
+		t.Errorf("FormatShortHostname(FQDN) = %q, want prod-web-01", got)
+	}
+	if got := FormatShortHostname("192.168.10.25"); got != "192.168.10.25" {
+		t.Errorf("FormatShortHostname(IPv4) = %q, want 192.168.10.25", got)
+	}
+	if got := FormatShortHostname("   "); got != "" {
+		t.Errorf("FormatShortHostname(blank) = %q, want empty", got)
+	}
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+
+	renderer := NewRenderer(config.ThemeTokyoNight)
+	baseRS := RenderState{
+		VersionTitle: "dockmon v2.0.5 (2026.12.17, 70b5935)",
+		ShortTitle:   "dockmon v2.0.5",
+		Hostname:     "prod-web-01.internal.corp",
+		Config:       config.DefaultGeneralConfig(),
+		Snapshot: docker.MonitorSnapshot{
+			Timestamp: "2026-12-17 16:55:00",
+			ModeLabel: "Rootful",
+			DockerOK:  true,
+		},
+		EventsLive:  true,
+		IntervalSec: 1.0,
+		ActiveFocus: "containers",
+	}
+
+	// 1) 넓은 폭(150): 전체 버전 타이틀 + @prod-web-01 + Issues 모두 표시
+	sim.SetSize(150, 28)
+	resWide := renderer.Render(sim, baseRS)
+	sim.Show()
+	hdrWide := readSimRow(t, sim, 0)
+	if !strings.Contains(hdrWide, "dockmon v2.0.5 (2026.12.17, 70b5935) | @prod-web-01 | Mode: Rootful") || !strings.Contains(hdrWide, "Issues") {
+		t.Errorf("wide header unexpected: %q", hdrWide)
+	}
+	if resWide.HitAreas.TitleSpan.EndX <= resWide.HitAreas.TitleSpan.StartX || resWide.HitAreas.IssuesSpan.StartX < 0 {
+		t.Errorf("wide header hit spans invalid: %+v", resWide.HitAreas)
+	}
+
+	// 2) 중간 폭(125): 전체 버전 메타 대신 ShortTitle로 축약하여 @prod-web-01과 Issues를 모두 보존
+	sim.SetSize(125, 28)
+	renderer.Render(sim, baseRS)
+	sim.Show()
+	hdrMid := readSimRow(t, sim, 0)
+	if !strings.Contains(hdrMid, "dockmon v2.0.5 | @prod-web-01 | Mode: Rootful") || !strings.Contains(hdrMid, "Issues") {
+		t.Errorf("mid-width header should shrink version meta and keep @hostname & Issues: %q", hdrMid)
+	}
+
+	// 3) Hostname이 비어 있으면 기존처럼 '|' 중복 없이 렌더링
+	emptyRS := baseRS
+	emptyRS.Hostname = ""
+	sim.SetSize(150, 28)
+	renderer.Render(sim, emptyRS)
+	sim.Show()
+	hdrEmpty := readSimRow(t, sim, 0)
+	if strings.Contains(hdrEmpty, "| @") || strings.Contains(hdrEmpty, "|  |") {
+		t.Errorf("empty hostname header has stray separator: %q", hdrEmpty)
+	}
+}

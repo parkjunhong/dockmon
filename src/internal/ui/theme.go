@@ -18,7 +18,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.2"
+const FileVersion = "2026.12.17.3"
 
 // Theme는 대시보드 전역 UI 요소에 적용하는 시맨틱 tcell.Style 토큰 집합입니다.
 // 순수 값 구조체이므로 여러 고루틴에서 안전하게 읽을 수 있습니다.
@@ -27,6 +27,8 @@ type Theme struct {
 	Base               tcell.Style
 	Header             tcell.Style
 	HeaderErr          tcell.Style
+	HeaderHost         tcell.Style
+	HeaderHostErr      tcell.Style
 	HeaderIssues       tcell.Style
 	HeaderIssuesErr    tcell.Style
 	Footer             tcell.Style
@@ -87,6 +89,8 @@ func themeTokyoNight() Theme {
 		Base:               base,
 		Header:             tcell.StyleDefault.Background(hdrBg).Foreground(hdrFg).Bold(true),
 		HeaderErr:          tcell.StyleDefault.Background(errRed).Foreground(tcell.ColorWhite).Bold(true),
+		HeaderHost:         tcell.StyleDefault.Background(hdrBg).Foreground(yellow).Bold(true),
+		HeaderHostErr:      tcell.StyleDefault.Background(errRed).Foreground(yellow).Bold(true),
 		HeaderIssues:       tcell.StyleDefault.Background(errRed).Foreground(tcell.ColorWhite).Bold(true),
 		HeaderIssuesErr:    tcell.StyleDefault.Background(yellow).Foreground(darkFg).Bold(true),
 		Footer:             tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xa9, 0xb1, 0xd6)),
@@ -133,6 +137,8 @@ func themeCatppuccinMocha() Theme {
 		Base:               base,
 		Header:             tcell.StyleDefault.Background(hdrBg).Foreground(blue).Bold(true),
 		HeaderErr:          tcell.StyleDefault.Background(red).Foreground(crust).Bold(true),
+		HeaderHost:         tcell.StyleDefault.Background(hdrBg).Foreground(yellow).Bold(true),
+		HeaderHostErr:      tcell.StyleDefault.Background(red).Foreground(yellow).Bold(true),
 		HeaderIssues:       tcell.StyleDefault.Background(red).Foreground(crust).Bold(true),
 		HeaderIssuesErr:    tcell.StyleDefault.Background(yellow).Foreground(crust).Bold(true),
 		Footer:             tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xba, 0xc2, 0xde)),
@@ -167,6 +173,8 @@ func themeHighContrast() Theme {
 		Base:               tcell.StyleDefault.Foreground(tcell.ColorWhite),
 		Header:             tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorWhite).Bold(true),
 		HeaderErr:          tcell.StyleDefault.Background(tcell.ColorRed).Foreground(tcell.ColorWhite).Bold(true),
+		HeaderHost:         tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorYellow).Bold(true),
+		HeaderHostErr:      tcell.StyleDefault.Background(tcell.ColorRed).Foreground(tcell.ColorYellow).Bold(true),
 		HeaderIssues:       tcell.StyleDefault.Background(tcell.ColorRed).Foreground(tcell.ColorWhite).Bold(true),
 		HeaderIssuesErr:    tcell.StyleDefault.Background(tcell.ColorYellow).Foreground(tcell.ColorBlack).Bold(true),
 		Footer:             tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorWhite),
@@ -201,6 +209,8 @@ func themeClassic() Theme {
 		Base:               tcell.StyleDefault,
 		Header:             tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorBlack).Bold(true),
 		HeaderErr:          tcell.StyleDefault.Background(tcell.ColorMaroon).Foreground(tcell.ColorWhite).Bold(true),
+		HeaderHost:         tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorYellow).Bold(true),
+		HeaderHostErr:      tcell.StyleDefault.Background(tcell.ColorMaroon).Foreground(tcell.ColorYellow).Bold(true),
 		HeaderIssues:       tcell.StyleDefault.Background(tcell.ColorMaroon).Foreground(tcell.ColorWhite).Bold(true),
 		HeaderIssuesErr:    tcell.StyleDefault.Background(tcell.ColorOlive).Foreground(tcell.ColorBlack).Bold(true),
 		Footer:             tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorBlack),
