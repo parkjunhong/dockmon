@@ -8,7 +8,7 @@
 # @installation :
 # 1. `sciectl` 미설치 환경에서 직접 실행하여 `sciectl` 기반으로 dockmon(바이너리·자동완성·man 페이지·post-install)을 설치합니다.
 # =======================================
-readonly RELEASE_VERSION="v2.1.0-dev"
+readonly RELEASE_VERSION="dev"
 
 set -euo pipefail
 

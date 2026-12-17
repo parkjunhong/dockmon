@@ -5,7 +5,7 @@ DIST_DIR := dist
 RAW_DIR := $(DIST_DIR)/raw
 STAGE_DIR := $(DIST_DIR)/stage
 
-VERSION ?= v2.1.0-dev
+VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || echo "$$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)-dev")
 BUILD_DATE ?= $(shell date +%Y.%m.%d)
 MAN_DATE := $(subst .,-,$(BUILD_DATE))
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)

@@ -8,7 +8,7 @@
 # @installation :
 # 1. `sciectl install --tool docker/dockmon --target local` 실행 시 후처리 훅으로 자동 호출되거나 로컬 PC에서 직접 실행하십시오.
 # =======================================
-readonly RELEASE_VERSION="v2.1.0-dev"
+readonly RELEASE_VERSION="dev"
 
 set -euo pipefail
 
