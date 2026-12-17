@@ -8,7 +8,7 @@
 # @installation :
 # 1. `sciectl` 미설치 환경에서 직접 실행하여 `sciectl` 기반으로 dockmon(바이너리·자동완성·man 페이지·post-install)을 설치합니다.
 # =======================================
-readonly SCRIPT_FILE_VERSION="2026.12.16.4"
+readonly RELEASE_VERSION="dev"
 
 set -euo pipefail
 
@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --script-version)
-      printf "install-dockmon.sh %s\n" "$SCRIPT_FILE_VERSION"
+      printf "install-dockmon.sh %s\n" "$RELEASE_VERSION"
       exit 0
       ;;
     --target)

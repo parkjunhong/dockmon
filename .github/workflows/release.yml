@@ -42,7 +42,7 @@ jobs:
         run: |
           BUILD_DATE="$(date -u +%Y.%m.%d)"
           make bundle VERSION="${RELEASE_TAG}" BUILD_DATE="${BUILD_DATE}" COMMIT="${GITHUB_SHA::7}"
-          make verify-bundle
+          make verify-bundle VERSION="${RELEASE_TAG}"
           ls -la dist/
 
       - name: Create or update GitHub Release
