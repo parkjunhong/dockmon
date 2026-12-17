@@ -211,6 +211,8 @@ func (r *Renderer) renderTopActionBar(screen tcell.Screen, x, y, innerW int, act
 		segs = []actionSegment{
 			{" [P/p] Pull ", r.theme.ActionOK},
 			{"  ", r.theme.ActionBar},
+			{" [L/l] Load ", r.theme.ActionOK},
+			{"  ", r.theme.ActionBar},
 			{" [D/d] Delete ", pickStyle(canDel, r.theme.ActionErr, r.theme.Dim)},
 			{"  ", r.theme.ActionBar},
 			{" [t] Tree/Flat ", r.theme.ColHeader},

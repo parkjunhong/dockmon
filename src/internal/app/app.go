@@ -352,6 +352,8 @@ func (a *App) renderActiveModal(screen tcell.Screen, areaW int) {
 		m.Bridge.Render(screen, th, areaW)
 	case m.Pull != nil:
 		m.Pull.Render(screen, th, areaW)
+	case m.Load != nil:
+		m.Load.Render(screen, th, areaW)
 	case m.Context != nil:
 		m.Context.Render(screen, th, areaW)
 	}
@@ -536,6 +538,14 @@ func (a *App) handleModalKey(ev *tcell.EventKey) {
 				a.handleImagePullSubmitted(*res)
 			}
 		}
+	case m.Load != nil:
+		keep, res := m.Load.HandleKey(ev)
+		if !keep {
+			m.CloseOverlaysKeepStream()
+			if res != nil {
+				a.handleImageLoadSubmitted(*res)
+			}
+		}
 	case m.Context != nil:
 		keep, act := m.Context.HandleKey(ev)
 		if !keep {
@@ -611,6 +621,8 @@ func (a *App) handleModalMouse(ev *tcell.EventMouse) {
 		m.Bridge.HandleClick(x, y)
 	case m.Pull != nil:
 		m.Pull.HandleClick(x, y)
+	case m.Load != nil:
+		m.Load.HandleClick(x, y)
 	case m.Context != nil:
 		keep, act := m.Context.HandleClick(x, y)
 		if !keep {
@@ -785,6 +797,8 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 	case input.ActionLogs:
 		if a.state.ActiveFocus == PanelContainers {
 			a.openContainerLogs()
+		} else if a.state.ActiveFocus == PanelImages {
+			a.openImageLoadModal()
 		}
 	case input.ActionDeleteOrDown:
 		switch a.state.ActiveFocus {

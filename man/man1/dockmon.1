@@ -124,7 +124,7 @@ Open general settings and theme selector modal.
 Force refresh, toggle pause (or expand/collapse image group), adjust interval.
 .TP
 .B q / Ctrl+C
-Open quit confirmation modal (\fBq\fR) or force quit (\fBCtrl+C\fR on dashboard).
+Open quit confirmation modal on dashboard (\fBCtrl+C\fR inside \fB[5]\fR forwards \fBSIGINT\fR to shell; inside modals closes the modal).
 .SS Docker Controls
 .TP
 .B Enter
@@ -133,8 +133,8 @@ Open Inspect modal for the selected container, image, or bridge network.
 .B S / R / D / X / L  (in [1] CONTAINERS)
 Start, Restart, Down/Forget, Stop, or follow live ANSI Logs (\fBL\fR).
 .TP
-.B P / D / t  (in [2] IMAGES)
-Pull image (\fBP\fR), Delete unused image (\fBD\fR), toggle Tree/Flat view (\fBt\fR).
+.B P / L / D / t  (in [2] IMAGES)
+Pull image (\fBP\fR), Load local image archive \fI.tar/.tar.gz\fR with optional tag (\fBL\fR), Delete unused image (\fBD\fR), toggle Tree/Flat view (\fBt\fR).
 .TP
 .B N / E / D  (in [3] BRIDGE NETWORKS)
 Create (\fBN\fR), Edit with alias/IP preservation (\fBE\fR), or Delete (\fBD\fR) bridge.

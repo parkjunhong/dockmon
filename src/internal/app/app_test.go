@@ -14,8 +14,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +70,19 @@ func newTestDockerServer(t *testing.T) *httptest.Server {
 		if err := json.NewEncoder(w).Encode(items); err != nil {
 			t.Errorf("encode images: %v", err)
 		}
+	})
+	mux.HandleFunc("/images/load", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"stream":"Loaded image: internal.local/custom:1.0\n"}` + "\n")); err != nil {
+			t.Errorf("write load stream: %v", err)
+		}
+	})
+	mux.HandleFunc("/images/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tag") {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		http.NotFound(w, r)
 	})
 	mux.HandleFunc("/networks", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -670,4 +685,132 @@ func TestAppStreamModalParallelTerminalWorkflow(t *testing.T) {
 	if !keep || application.state.Modal.Stream != nil || streamCtx.Err() == nil {
 		t.Fatalf("Esc on focused StreamModal should close StreamModal and cancel its context")
 	}
+}
+
+func TestAppImageLoadE2E(t *testing.T) {
+	t.Parallel()
+
+	var loadCalled atomic.Int32
+	var tagCalled atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.47")
+		if _, err := w.Write([]byte("OK")); err != nil {
+			t.Errorf("write ping: %v", err)
+		}
+	})
+	mux.HandleFunc("/info", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(docker.DaemonInfo{ServerVersion: "27.4.0"}); err != nil {
+			t.Errorf("encode info: %v", err)
+		}
+	})
+	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte("[]")); err != nil {
+			t.Errorf("write containers: %v", err)
+		}
+	})
+	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte("[]")); err != nil {
+			t.Errorf("write images: %v", err)
+		}
+	})
+	mux.HandleFunc("/images/load", func(w http.ResponseWriter, r *http.Request) {
+		loadCalled.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"stream":"Loaded image: internal.local/app:1.0\n"}` + "\n")); err != nil {
+			t.Errorf("write load resp: %v", err)
+		}
+	})
+	mux.HandleFunc("/images/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tag") {
+			tagCalled.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/networks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte("[]")); err != nil {
+			t.Errorf("write networks: %v", err)
+		}
+	})
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	archivePath := filepath.Join(tmpDir, "internal-app.tar")
+	if err := os.WriteFile(archivePath, []byte("mock-docker-save-tar"), 0o644); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+
+	cfgMgr := config.NewManager(filepath.Join(tmpDir, "config.json"))
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(140, 32)
+
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.4 (test)",
+		ShortTitle:    "dockmon v2.0.4",
+		Screen:        sim,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	application.runCtx = context.Background()
+	application.activeScreen = sim
+
+	// 1) [2] IMAGES 포커스 후 'l' 키 -> ImageLoadModal 오픈
+	application.state.FocusPanel(PanelImages)
+	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, 'l', tcell.ModNone))
+	if application.state.Modal.Load == nil {
+		t.Fatalf("pressing 'l' in [2] IMAGES should open ImageLoadModal")
+	}
+
+	// 2) 아카이브 경로 및 선택 태그 입력 후 Enter -> StreamModal 오픈 및 Load+Tag API 실행
+	for _, r := range archivePath {
+		dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone))
+	for _, r := range "myorg/custom:2.0.4" {
+		dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	dispatchEventKeep(application, sim, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if application.state.Modal.Load != nil || application.state.Modal.Stream == nil {
+		t.Fatalf("submitting ImageLoadModal should open StreamModal")
+	}
+
+	application.bgWg.Wait()
+	if loadCalled.Load() != 1 || tagCalled.Load() != 1 {
+		t.Fatalf("expected LoadImage=1 and TagImage=1, got load=%d tag=%d", loadCalled.Load(), tagCalled.Load())
+	}
+	plain := application.state.Modal.Stream.PlainText()
+	if !strings.Contains(plain, "로컬 이미지 등록 완료") || !strings.Contains(plain, "myorg/custom:2.0.4") {
+		t.Fatalf("unexpected StreamModal output: %q", plain)
+	}
+	application.state.Modal.CloseAll()
 }
