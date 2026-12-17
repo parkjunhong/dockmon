@@ -18,7 +18,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.16.3"
+const FileVersion = "2026.12.17.1"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -77,6 +77,7 @@ type ModalSlot struct {
 	Settings *ui.GeneralSettingsModal
 	Bridge   *ui.BridgeFormModal
 	Pull     *ui.ImagePullModal
+	Load     *ui.ImageLoadModal
 	Context  *ui.ContextMenuModal
 	Stream   *ui.StreamModal
 }
@@ -97,6 +98,7 @@ func (m *ModalSlot) HasBlockingOverTerminal() bool {
 		m.Settings != nil ||
 		m.Bridge != nil ||
 		m.Pull != nil ||
+		m.Load != nil ||
 		m.Context != nil
 }
 

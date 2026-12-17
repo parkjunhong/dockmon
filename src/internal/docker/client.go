@@ -418,6 +418,51 @@ func (c *Client) PullImage(ctx context.Context, imageRef string) (io.ReadCloser,
 	return resp.Body, nil
 }
 
+// LoadImage는 POST /images/load?quiet=false 스트림으로 로컬 tar/tar.gz/tgz/tar.xz/tar.bz2 아카이브를
+// Docker Engine에 등록하고 데몬 진행률/결과 NDJSON 스트림을 반환합니다.
+// 호출자는 반환된 io.ReadCloser를 반드시 닫아야 합니다.
+func (c *Client) LoadImage(ctx context.Context, archive io.Reader) (io.ReadCloser, error) {
+	if archive == nil {
+		return nil, fmt.Errorf("로드할 이미지 아카이브 스트림이 비어 있습니다: %w", ErrAPIError)
+	}
+	endpoint := c.buildEndpoint("/images/load?quiet=false")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, archive)
+	if err != nil {
+		return nil, fmt.Errorf("이미지 Load 요청 생성 실패: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+
+	resp, err := c.streamClient.Do(req)
+	if err != nil {
+		return nil, classifyTransportError(err)
+	}
+	if resp.StatusCode >= 400 {
+		apiErr := decodeAPIError(resp)
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			return nil, errors.Join(apiErr, closeErr)
+		}
+		return nil, apiErr
+	}
+	return resp.Body, nil
+}
+
+// TagImage는 POST /images/{name}/tag 호출로 로컬 이미지에 추가 Repository:Tag 별칭을 부여합니다.
+func (c *Client) TagImage(ctx context.Context, sourceRef, repo, tag string) error {
+	src := strings.TrimSpace(sourceRef)
+	r := strings.TrimSpace(repo)
+	t := strings.TrimSpace(tag)
+	if src == "" || r == "" {
+		return fmt.Errorf("태그 대상 이미지 또는 Repository가 비어 있습니다: %w", ErrInvalidImageRef)
+	}
+	q := url.Values{}
+	q.Set("repo", r)
+	if t != "" {
+		q.Set("tag", t)
+	}
+	path := fmt.Sprintf("/images/%s/tag?%s", url.PathEscape(src), q.Encode())
+	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+}
+
 // CreateBridgeNetwork는 POST /networks/create 호출로 새 브릿지 네트워크를 생성하고 ID를 반환합니다.
 func (c *Client) CreateBridgeNetwork(ctx context.Context, name, bridgeDev, subnet, gateway string) (string, error) {
 	options := map[string]string{}
