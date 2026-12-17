@@ -231,50 +231,145 @@ func TestANSISGRParserAndStreamModalConcurrency(t *testing.T) {
 	}
 }
 
-func TestImageLoadModalEditingAutocompleteAndSubmit(t *testing.T) {
+func TestImageLoadModalFileExplorerAndDirectPath(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
-	archivePath := filepath.Join(tmpDir, "custom-service.tar.gz")
-	if err := os.WriteFile(archivePath, []byte("tar-archive-content"), 0o644); err != nil {
-		t.Fatalf("write archive: %v", err)
+	subDir := filepath.Join(tmpDir, "releases")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir subDir: %v", err)
+	}
+	subArchive := filepath.Join(subDir, "custom-service.tar.gz")
+	if err := os.WriteFile(subArchive, []byte("tar-archive-content"), 0o644); err != nil {
+		t.Fatalf("write subArchive: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "notes.txt"), []byte("plain"), 0o644); err != nil {
+		t.Fatalf("write notes.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, ".hidden.tar"), []byte("hidden-tar"), 0o644); err != nil {
+		t.Fatalf("write .hidden.tar: %v", err)
 	}
 
 	existing := []docker.ImageRecord{
 		{IDShort: "aaa111", Repository: "myorg/svc", Tag: "1.0"},
 	}
-	modal := NewImageLoadModal(existing)
+	modal := NewImageLoadModal(existing, tmpDir)
 	sim := tcell.NewSimulationScreen("UTF-8")
 	if err := sim.Init(); err != nil {
 		t.Fatalf("sim.Init: %v", err)
 	}
 	defer sim.Fini()
-	sim.SetSize(120, 30)
+	sim.SetSize(140, 32)
 
-	// 접두어 입력 후 Tab 자동완성으로 전체 파일명 완성 확인
-	prefix := filepath.Join(tmpDir, "custom-")
-	for _, r := range prefix {
+	// 1) 좌측 대시보드 경계(areaW=90) 준수 및 초기 탐색기 렌더링 확인
+	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 90)
+	sim.Show()
+	if modal.lastRect.X+modal.lastRect.W > 90 {
+		t.Fatalf("ImageLoadModal intruded past areaW=90: rect=%+v", modal.lastRect)
+	}
+	if modal.CurrentDir() != tmpDir {
+		t.Fatalf("CurrentDir = %q, want %q", modal.CurrentDir(), tmpDir)
+	}
+	// 초기 목록: .., releases/, notes.txt (.hidden.tar 제외)
+	if len(modal.Entries) != 3 || modal.Entries[0].Name != ".." || modal.Entries[1].Name != "releases" || modal.Entries[2].Name != "notes.txt" {
+		t.Fatalf("initial entries unexpected: %+v", modal.Entries)
+	}
+
+	// 2) '.' 숨김 파일 토글 -> .hidden.tar 노출 확인 후 다시 숨김
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone))
+	if !modal.ShowHidden || len(modal.Entries) != 4 {
+		t.Fatalf("after '.' toggle: ShowHidden=%v len=%d", modal.ShowHidden, len(modal.Entries))
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone))
+
+	// 3) 'a' 아카이브 전용 필터 토글 -> notes.txt 제외 확인 후 해제
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
+	if !modal.ArchiveOnly || len(modal.Entries) != 2 {
+		t.Fatalf("after 'a' toggle: ArchiveOnly=%v entries=%+v", modal.ArchiveOnly, modal.Entries)
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
+
+	// 4) '/' 실시간 필터링 -> 'notes' 입력 후 Esc 초기화
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, '/', tcell.ModNone))
+	for _, r := range "notes" {
 		modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 	}
-	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
-
-	keep, res := modal.HandleKey(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
-	if !keep || res != nil || modal.PathValue != archivePath {
-		t.Fatalf("Tab autocomplete failed: keep=%v path=%q want=%q", keep, modal.PathValue, archivePath)
+	if len(modal.Entries) != 2 || modal.Entries[1].Name != "notes.txt" {
+		t.Fatalf("filter 'notes' unexpected: %+v", modal.Entries)
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if modal.FilterEditing || modal.FilterQuery != "" || len(modal.Entries) != 3 {
+		t.Fatalf("Esc should clear filter: editing=%v query=%q len=%d", modal.FilterEditing, modal.FilterQuery, len(modal.Entries))
 	}
 
-	// ↓로 선택적 태그 필드 이동 후 중복 태그 입력 -> Enter 제출
-	modal.HandleKey(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone))
+	// 5) 마우스 휠로 releases/ 선택 -> Enter 진입 -> Backspace 복귀 시 releases 커서 자동 복원
+	modal.HandleWheel(1)
+	if modal.Entries[modal.Selected].Name != "releases" {
+		t.Fatalf("wheel down selected = %q, want releases", modal.Entries[modal.Selected].Name)
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if modal.CurrentDir() != subDir {
+		t.Fatalf("enter releases dir failed: cur=%q", modal.CurrentDir())
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModNone))
+	if modal.CurrentDir() != tmpDir || modal.Entries[modal.Selected].Name != "releases" {
+		t.Fatalf("Backspace should return to parent and restore cursor on releases: cur=%q sel=%q", modal.CurrentDir(), modal.Entries[modal.Selected].Name)
+	}
+
+	// 6) releases/ 재진입 -> 마우스 클릭 및 재클릭으로 custom-service.tar.gz 선택 -> 확인 단계 진입
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
+	// entries: [0]="..", [1]="custom-service.tar.gz"
+	fileRowY := modal.listRect.Y + 1
+	fileRowX := modal.listRect.X + 4
+	keep, res := modal.HandleClick(fileRowX, fileRowY)
+	if !keep || res != nil || modal.mode != loadModeBrowse || modal.Selected != 1 {
+		t.Fatalf("first click should select archive row: keep=%v mode=%v sel=%d", keep, modal.mode, modal.Selected)
+	}
+	keep, res = modal.HandleClick(fileRowX, fileRowY)
+	if !keep || res != nil || modal.mode != loadModeConfirm || modal.SelectedPath != subArchive {
+		t.Fatalf("re-click should open confirm mode: keep=%v mode=%v path=%q", keep, modal.mode, modal.SelectedPath)
+	}
+
+	// 확인 단계에서 Esc로 탐색기 복귀 후 다시 Enter로 확인 단계 진입
+	keep, _ = modal.HandleKey(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+	if !keep || modal.mode != loadModeBrowse {
+		t.Fatalf("Esc in confirm mode should return to browse mode: keep=%v mode=%v", keep, modal.mode)
+	}
+	modal.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if modal.mode != loadModeConfirm {
+		t.Fatalf("Enter on archive should open confirm mode")
+	}
+
+	// 선택적 중복 태그 입력 후 [ 등록(Load) ] 버튼 클릭 제출
 	for _, r := range "myorg/svc:1.0" {
 		modal.HandleKey(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
 	}
 	modal.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
-
-	keep, res = modal.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	keep, res = modal.HandleClick(modal.confirmLoadRect.X+2, modal.confirmLoadRect.Y)
 	if keep || res == nil {
-		t.Fatalf("ImageLoadModal Enter submit failed: keep=%v res=%+v err=%q", keep, res, modal.ErrorMsg)
+		t.Fatalf("confirm load click failed: keep=%v res=%+v err=%q", keep, res, modal.ErrorMsg)
 	}
-	if res.ArchivePath != archivePath || res.TagFullRef != "myorg/svc:1.0" || res.Duplicate == nil {
-		t.Fatalf("unexpected ImageLoadResult: %+v", res)
+	if res.ArchivePath != subArchive || res.TagFullRef != "myorg/svc:1.0" || res.Duplicate == nil {
+		t.Fatalf("unexpected ImageLoadResult from confirm: %+v", res)
+	}
+
+	// 7) [p] 직접 경로 입력 모드 + Tab 자동완성 + Enter 제출 검증
+	modal2 := NewImageLoadModal(existing, subDir)
+	modal2.HandleKey(tcell.NewEventKey(tcell.KeyRune, 'p', tcell.ModNone))
+	if modal2.mode != loadModeDirectPath {
+		t.Fatalf("'p' should switch to direct path mode")
+	}
+	modal2.PathValue = filepath.Join(subDir, "custom-")
+	modal2.PathCursor = len([]rune(modal2.PathValue))
+	modal2.Render(sim, ResolveTheme(config.ThemeTokyoNight), 120)
+
+	keep, res = modal2.HandleKey(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	if !keep || res != nil || modal2.PathValue != subArchive {
+		t.Fatalf("DirectPath Tab autocomplete failed: keep=%v path=%q want=%q", keep, modal2.PathValue, subArchive)
+	}
+	keep, res = modal2.HandleKey(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if keep || res == nil || res.ArchivePath != subArchive || res.TagFullRef != "" {
+		t.Fatalf("DirectPath Enter submit failed: keep=%v res=%+v err=%q", keep, res, modal2.ErrorMsg)
 	}
 }

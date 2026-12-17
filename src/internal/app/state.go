@@ -18,7 +18,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.17.2"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (
@@ -152,6 +152,7 @@ type State struct {
 	ContextAllowFullScreen bool
 	PrevLeftMouseDown      bool
 	LastCopiedText         string
+	LastImageLoadDir       string
 }
 
 // NewState는 기본 포커스([1] CONTAINERS)와 이미지 트리 모드가 활성화된 초기 상태를 반환합니다.

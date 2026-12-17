@@ -247,7 +247,7 @@ func CompleteLocalFilePath(rawInput string) (completed string, candidates []stri
 		matches = append(matches, matchEntry{
 			name:      display,
 			isDir:     isDir,
-			isArchive: !isDir && isLikelyImageArchiveName(name),
+			isArchive: !isDir && IsLikelyImageArchiveName(name),
 		})
 	}
 	if len(matches) == 0 {
@@ -293,7 +293,19 @@ func CompleteLocalFilePath(rawInput string) (completed string, candidates []stri
 	return joined, names[:maxCand]
 }
 
-func isLikelyImageArchiveName(name string) bool {
+// LocalDirEntry는 로컬 파일탐색기 모달에서 표시하는 단일 디렉토리/파일 항목입니다.
+type LocalDirEntry struct {
+	Name      string
+	FullPath  string
+	IsDir     bool
+	IsParent  bool
+	IsArchive bool
+	IsSymlink bool
+	SizeBytes int64
+}
+
+// IsLikelyImageArchiveName은 파일 확장자가 Docker 이미지 아카이브 형식인지 판별합니다.
+func IsLikelyImageArchiveName(name string) bool {
 	lower := strings.ToLower(name)
 	for _, ext := range []string{".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".oci"} {
 		if strings.HasSuffix(lower, ext) {
@@ -301,6 +313,117 @@ func isLikelyImageArchiveName(name string) bool {
 		}
 	}
 	return false
+}
+
+// ResolveBrowseStartDir는 파일탐색기의 초기 시작 디렉토리를 결정합니다.
+// preferred가 유효한 디렉토리이면 해당 절대경로를, 아니면 현재 작업 디렉토리 -> 홈 디렉토리 -> "/" 순으로 반환합니다.
+func ResolveBrowseStartDir(preferred string) string {
+	candidates := make([]string, 0, 3)
+	if norm := NormalizeLocalFilePath(preferred); norm != "" {
+		candidates = append(candidates, norm)
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		candidates = append(candidates, wd)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, home)
+	}
+	for _, cand := range candidates {
+		abs, err := filepath.Abs(cand)
+		if err != nil {
+			continue
+		}
+		if st, statErr := os.Stat(abs); statErr == nil && st.IsDir() {
+			return abs
+		}
+	}
+	return "/"
+}
+
+// ListLocalDirEntries는 지정한 로컬 디렉토리의 항목 목록을 숨김/아카이브 전용/이름 검색 조건에 맞추어 조회·정렬합니다.
+// 루트('/')가 아니면 최상단에 상위 디렉토리('..') 항목을 포함하며, 하위 디렉토리를 먼저 배치한 뒤 파일을 알파벳순으로 정렬합니다.
+func ListLocalDirEntries(dir string, showHidden, archiveOnly bool, filter string) (absDir string, entries []LocalDirEntry, err error) {
+	target := NormalizeLocalFilePath(dir)
+	if target == "" {
+		target = ResolveBrowseStartDir("")
+	}
+	absDir, err = filepath.Abs(target)
+	if err != nil {
+		return "", nil, fmt.Errorf("디렉토리 경로 해석 실패: %w", err)
+	}
+
+	dirEntries, err := os.ReadDir(absDir)
+	if err != nil {
+		return absDir, nil, fmt.Errorf("디렉토리 읽기 실패(%s): %w", absDir, err)
+	}
+
+	filterLower := strings.ToLower(strings.TrimSpace(filter))
+	items := make([]LocalDirEntry, 0, len(dirEntries))
+	for _, ent := range dirEntries {
+		name := ent.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		fullPath := filepath.Join(absDir, name)
+		isSymlink := ent.Type()&os.ModeSymlink != 0
+		isDir := ent.IsDir()
+		var sizeBytes int64
+		if isSymlink {
+			if st, statErr := os.Stat(fullPath); statErr == nil {
+				isDir = st.IsDir()
+				if !isDir {
+					sizeBytes = st.Size()
+				}
+			}
+		} else if !isDir {
+			if info, infoErr := ent.Info(); infoErr == nil {
+				sizeBytes = info.Size()
+			}
+		}
+
+		isArchive := !isDir && IsLikelyImageArchiveName(name)
+		if archiveOnly && !isDir && !isArchive {
+			continue
+		}
+		if filterLower != "" && !strings.Contains(strings.ToLower(name), filterLower) {
+			continue
+		}
+
+		items = append(items, LocalDirEntry{
+			Name:      name,
+			FullPath:  fullPath,
+			IsDir:     isDir,
+			IsArchive: isArchive,
+			IsSymlink: isSymlink,
+			SizeBytes: sizeBytes,
+		})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		li := strings.ToLower(items[i].Name)
+		lj := strings.ToLower(items[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return items[i].Name < items[j].Name
+	})
+
+	parent := filepath.Dir(absDir)
+	if parent != absDir {
+		out := make([]LocalDirEntry, 0, len(items)+1)
+		out = append(out, LocalDirEntry{
+			Name:     "..",
+			FullPath: parent,
+			IsDir:    true,
+			IsParent: true,
+		})
+		out = append(out, items...)
+		return absDir, out, nil
+	}
+	return absDir, items, nil
 }
 
 func longestCommonPrefix(items []string) string {
