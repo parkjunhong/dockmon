@@ -31,7 +31,9 @@ func (r *Renderer) renderTopPanel(screen tcell.Screen, rect PanelRect, rs Render
 	}
 
 	borderStyle := r.theme.Border
-	if focused {
+	if rs.Overlay.DragKind == "move_monitor" {
+		borderStyle = r.theme.BorderHover
+	} else if focused {
 		borderStyle = r.theme.BorderFocus
 	}
 	FillRect(screen, rect, r.theme.Base)
@@ -52,8 +54,14 @@ func (r *Renderer) renderTopPanel(screen tcell.Screen, rect PanelRect, rs Render
 			t2Style = r.theme.TabUnfocusedActive
 		}
 	}
+	if rs.Overlay.DragKind == "move_monitor" || rs.Overlay.HoverKind == "monitor_tab" {
+		t1Style = r.theme.BorderHover
+	}
 
 	t1Text := fmt.Sprintf(" [1] CONTAINERS (%d) ", len(rs.Snapshot.Containers))
+	if rs.Overlay.DragKind == "move_monitor" {
+		t1Text = fmt.Sprintf(" [1] CONTAINERS (%d) [이동 중] ", len(rs.Snapshot.Containers))
+	}
 	t2Text := fmt.Sprintf(" [2] IMAGES (%d) ", len(rs.Snapshot.Images))
 	xCursor := rect.X + 2
 	DrawString(screen, xCursor, rect.Y, t1Text, t1Style)

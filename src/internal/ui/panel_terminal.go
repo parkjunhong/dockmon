@@ -27,6 +27,8 @@ type TermSelectionOverlay struct {
 // TerminalRenderOpts는 [5] TERMINAL 워크스페이스 렌더링에 전달되는 상호작용 상태 옵션입니다.
 type TerminalRenderOpts struct {
 	Focused           bool
+	SkipLayout        bool
+	AllowSingleDrag   bool
 	DragSourceID      int
 	DropPreviewPaneID int
 	DropPreviewZone   terminal.DropZone
@@ -41,9 +43,12 @@ func RenderTerminalWorkspace(screen tcell.Screen, rect PanelRect, theme Theme, w
 	if ws == nil || !ws.HasLeaves() || rect.W < 4 || rect.H < 3 {
 		return
 	}
-	ws.Layout(terminal.Rect{Y: rect.Y, X: rect.X, H: rect.H, W: rect.W})
+	if !opts.SkipLayout {
+		ws.Layout(terminal.Rect{Y: rect.Y, X: rect.X, H: rect.H, W: rect.W})
+	}
 	leaves := ws.AllLeaves()
 	multi := len(leaves) > 1
+	allowDrag := multi || opts.AllowSingleDrag
 	activeID := ws.ActivePaneID()
 
 	for _, leaf := range leaves {
@@ -68,7 +73,7 @@ func RenderTerminalWorkspace(screen tcell.Screen, rect PanelRect, theme Theme, w
 		if opts.DragSourceID == 0 && opts.HoverID == leaf.PaneID {
 			switch opts.HoverKind {
 			case "term_title":
-				if multi {
+				if allowDrag {
 					hoverPart = "title"
 				}
 			case "term_btn_h":

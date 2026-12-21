@@ -40,6 +40,14 @@ func (a *App) isTerminalFocused() bool {
 	return !a.state.Modal.HasBlockingOverTerminal() && !a.state.ResizeMode && a.state.ActiveFocus == PanelTerminal && a.isTerminalVisible()
 }
 
+func (a *App) isUnifiedSplitActive() bool {
+	if !a.state.TerminalOpen || a.terminalWS == nil || !a.terminalWS.IsMonitorEnabled() || !a.terminalWS.HasLeaves() {
+		return false
+	}
+	layout := a.state.LastHits.Layout
+	return !layout.TooSmall && !layout.TerminalAutoHidden
+}
+
 func (a *App) toggleTerminalPane() {
 	layout := a.state.LastHits.Layout
 	if a.state.TerminalOpen {
@@ -77,7 +85,12 @@ func (a *App) splitTerminal(ori terminal.Orientation) {
 	if !a.state.TerminalOpen || a.terminalWS == nil {
 		return
 	}
-	if tp := a.state.LastHits.Layout.TerminalPane; tp != nil {
+	if a.isUnifiedSplitActive() {
+		layout := a.state.LastHits.Layout
+		if layout.Footer.Y > 1 && layout.Header.W > 0 {
+			a.terminalWS.Layout(terminal.Rect{Y: 1, X: 0, H: layout.Footer.Y - 1, W: layout.Header.W})
+		}
+	} else if tp := a.state.LastHits.Layout.TerminalPane; tp != nil {
 		a.terminalWS.Layout(terminal.Rect{Y: tp.Y, X: tp.X, H: tp.H, W: tp.W})
 	}
 	_, msg, err := a.terminalWS.SplitActive(ori)
@@ -103,7 +116,12 @@ func (a *App) moveTerminalFocus(dir string) {
 	if !a.isTerminalVisible() {
 		return
 	}
-	if tp := a.state.LastHits.Layout.TerminalPane; tp != nil {
+	if a.isUnifiedSplitActive() {
+		layout := a.state.LastHits.Layout
+		if layout.Footer.Y > 1 && layout.Header.W > 0 {
+			a.terminalWS.Layout(terminal.Rect{Y: 1, X: 0, H: layout.Footer.Y - 1, W: layout.Header.W})
+		}
+	} else if tp := a.state.LastHits.Layout.TerminalPane; tp != nil {
 		a.terminalWS.Layout(terminal.Rect{Y: tp.Y, X: tp.X, H: tp.H, W: tp.W})
 	}
 	if newID := a.terminalWS.MoveFocus(dir); newID > 0 {
@@ -222,15 +240,19 @@ func (a *App) pasteTextToTerminal(text string) bool {
 func (a *App) buildMouseGeometry() input.MouseGeometry {
 	layout := a.state.LastHits.Layout
 	geo := input.MouseGeometry{
-		FooterY:      layout.Footer.Y,
-		TooSmall:     layout.TooSmall,
-		LogModalOpen: a.state.Modal.Stream != nil,
-		TopPanel:     toInputRect(layout.TopPanel),
-		BridgeList:   toInputRect(layout.BridgeList),
-		BridgeDetail: toInputRect(layout.BridgeDetail),
+		FooterY:         layout.Footer.Y,
+		TooSmall:        layout.TooSmall,
+		LogModalOpen:    a.state.Modal.Stream != nil,
+		MonitorRect:     toInputRect(layout.MonitorRect),
+		MonitorTab1Span: input.Span{StartX: a.state.LastHits.Tab1Span.StartX, EndX: a.state.LastHits.Tab1Span.EndX},
+		MonitorTab2Span: input.Span{StartX: a.state.LastHits.Tab2Span.StartX, EndX: a.state.LastHits.Tab2Span.EndX},
+		TopPanel:        toInputRect(layout.TopPanel),
+		BridgeList:      toInputRect(layout.BridgeList),
+		BridgeDetail:    toInputRect(layout.BridgeDetail),
 	}
 	if layout.TerminalPane != nil && a.state.TerminalOpen && a.terminalWS != nil && a.terminalWS.HasLeaves() {
 		geo.HasTerminal = true
+		geo.UnifiedSplit = a.terminalWS.IsMonitorEnabled()
 		geo.TerminalPane = toInputRect(*layout.TerminalPane)
 		for _, leaf := range a.terminalWS.AllLeaves() {
 			if !leaf.HasRect {
@@ -284,7 +306,7 @@ func (a *App) handleMouseEvent(screen tcell.Screen, ev *tcell.EventMouse) bool {
 	if btn&tcell.ButtonSecondary != 0 {
 		a.clearMouseInteraction()
 		a.state.PendingSelection = nil
-		if a.isTerminalVisible() && a.state.LastHits.Layout.TerminalPane != nil && a.state.LastHits.Layout.TerminalPane.Contains(x, y) {
+		if a.isTerminalVisible() && a.terminalWS.FindLeafAt(x, y) != nil {
 			a.openTerminalContextMenu(x, y)
 			return true
 		}
@@ -356,7 +378,7 @@ func (a *App) tryStartDrag(x, y int, isCtrl bool) bool {
 
 	// Ctrl + 좌클릭: [1]~[5] 전 패널 영역 한정 텍스트 선택 시작 (Shift+드래그 미사용)
 	if isCtrl {
-		if geo.HasTerminal && geo.TerminalPane.Contains(x, y) {
+		if geo.HasTerminal {
 			if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil && leaf.HasRect {
 				inner := input.Rect{
 					Y: leaf.LastRect.Y + 1,
@@ -441,7 +463,7 @@ func (a *App) tryStartDrag(x, y int, isCtrl bool) bool {
 	case input.HoverTermTitle:
 		a.state.FocusPanel(PanelTerminal)
 		a.terminalWS.SetActive(hit.ID)
-		if len(a.terminalWS.AllLeaves()) > 1 {
+		if len(a.terminalWS.AllLeaves()) > 1 || a.terminalWS.IsMonitorEnabled() {
 			a.state.Drag = &input.DragState{
 				Kind:      input.DragMoveTerm,
 				SrcPaneID: hit.ID,
@@ -453,10 +475,26 @@ func (a *App) tryStartDrag(x, y int, isCtrl bool) bool {
 			a.state.Hover = input.HoverTarget{Pointer: "grabbing"}
 			a.pointer.SetPointer("grabbing")
 			a.state.SetStatus(
-				fmt.Sprintf("[터미널 이동 중] #%d — 다른 터미널 위에 놓으세요 (중앙: 교환 / 가장자리: 분할)", hit.ID),
+				fmt.Sprintf("[터미널 이동 중] #%d — 다른 터미널 또는 모니터링 패널 위에 놓으세요 (중앙: 교환 / 가장자리: 분할)", hit.ID),
 				5*time.Second,
 			)
 		}
+		return true
+	case input.HoverMonitorTab:
+		a.state.Drag = &input.DragState{
+			Kind:      input.DragMoveMonitor,
+			SrcPaneID: terminal.MonitorPaneID,
+			CurX:      x,
+			CurY:      y,
+			ClickX:    x,
+			ClickY:    y,
+		}
+		a.state.Hover = input.HoverTarget{Pointer: "grabbing"}
+		a.pointer.SetPointer("grabbing")
+		a.state.SetStatus(
+			"[모니터링 이동 중] [1] CONTAINERS — 터미널 패널 위에 놓으세요 (중앙: 교환 / 가장자리: 분할)",
+			5*time.Second,
+		)
 		return true
 	case input.HoverTermNode:
 		sp := a.terminalWS.FindSplit(hit.ID)
@@ -529,18 +567,24 @@ func (a *App) applyDragMotion(x, y int) {
 	layout := a.state.LastHits.Layout
 	switch ds.Kind {
 	case input.DragDashV:
-		bodyH := layout.Footer.Y - 1
-		if bodyH > 0 {
-			ratio := float64(y-1) / float64(bodyH)
+		mon := layout.MonitorRect
+		if mon.H <= 0 {
+			mon = ui.PanelRect{Y: 1, H: layout.Footer.Y - 1}
+		}
+		if mon.H > 0 {
+			ratio := float64(y-mon.Y) / float64(mon.H)
 			a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
 				g.SplitRatioVertical = math.Round(ratio*100) / 100
 			})
 			ds.RatioPercent = int(math.Round(a.cfgMgr.General().SplitRatioVertical * 100))
 		}
 	case input.DragDashH:
-		dashW := layout.TopPanel.W
-		if dashW > 0 {
-			ratio := float64(x) / float64(dashW)
+		mon := layout.MonitorRect
+		if mon.W <= 0 {
+			mon = ui.PanelRect{X: 0, W: layout.TopPanel.W}
+		}
+		if mon.W > 0 {
+			ratio := float64(x-mon.X) / float64(mon.W)
 			a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
 				g.SplitRatioHorizontal = math.Round(ratio*100) / 100
 			})
@@ -563,7 +607,15 @@ func (a *App) applyDragMotion(x, y int) {
 	case input.DragMoveTerm:
 		ds.PreviewPane = 0
 		ds.PreviewZone = ""
-		if dst := a.terminalWS.FindLeafAt(x, y); dst != nil && dst.PaneID != ds.SrcPaneID {
+		if dst := a.terminalWS.FindAnyLeafAt(x, y); dst != nil && dst.PaneID != ds.SrcPaneID {
+			zone := terminal.DetectDropZone(dst, x, y)
+			ds.PreviewPane = dst.PaneID
+			ds.PreviewZone = string(zone)
+		}
+	case input.DragMoveMonitor:
+		ds.PreviewPane = 0
+		ds.PreviewZone = ""
+		if dst := a.terminalWS.FindLeafAt(x, y); dst != nil {
 			zone := terminal.DetectDropZone(dst, x, y)
 			ds.PreviewPane = dst.PaneID
 			ds.PreviewZone = string(zone)
@@ -591,14 +643,49 @@ func (a *App) finishDrag(screen tcell.Screen, x, y int) {
 			a.state.SetStatus(fmt.Sprintf("패널 분할 비율 저장 완료 (%d%%)", ds.RatioPercent), 2*time.Second)
 		}
 	case input.DragMoveTerm:
-		if dst := a.terminalWS.FindLeafAt(x, y); dst != nil && dst.PaneID != ds.SrcPaneID {
+		if dst := a.terminalWS.FindAnyLeafAt(x, y); dst != nil && dst.PaneID != ds.SrcPaneID {
 			zone := terminal.DetectDropZone(dst, x, y)
 			if a.terminalWS.MoveLeaf(ds.SrcPaneID, dst.PaneID, zone) {
 				actionTxt := fmt.Sprintf("%s 도킹 이동", strings.ToUpper(string(zone)))
 				if zone == terminal.ZoneCenter {
 					actionTxt = "위치 교환(Swap)"
 				}
-				a.state.SetStatus(fmt.Sprintf("내부 터미널 #%d -> %s 완료", ds.SrcPaneID, actionTxt), 3*time.Second)
+				targetName := fmt.Sprintf("#%d", dst.PaneID)
+				if dst.IsMonitor {
+					targetName = "모니터링 패널"
+				}
+				a.state.SetStatus(fmt.Sprintf("내부 터미널 #%d -> %s %s 완료", ds.SrcPaneID, targetName, actionTxt), 3*time.Second)
+			}
+		}
+	case input.DragMoveMonitor:
+		if !ds.Moved {
+			a.state.FocusPanel(PanelContainers)
+			break
+		}
+		if dst := a.terminalWS.FindLeafAt(x, y); dst != nil {
+			zone := terminal.DetectDropZone(dst, x, y)
+			if a.terminalWS.MoveLeaf(terminal.MonitorPaneID, dst.PaneID, zone) {
+				actionTxt := fmt.Sprintf("%s 도킹 이동", strings.ToUpper(string(zone)))
+				if zone == terminal.ZoneCenter {
+					actionTxt = "위치 교환(Swap)"
+				}
+				a.state.FocusPanel(a.state.TopActiveTab)
+				a.state.SetStatus(fmt.Sprintf("모니터링 패널 -> 터미널 #%d %s 완료", dst.PaneID, actionTxt), 3*time.Second)
+			}
+		}
+	case input.DragTermNode:
+		if a.isUnifiedSplitActive() {
+			if sp, isFirst := a.terminalWS.FindParentSplit(terminal.MonitorPaneID); sp != nil && sp.SplitID == ds.SplitID && sp.Orientation == terminal.OrientationV {
+				a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
+					if isFirst {
+						g.SplitRatioTerminal = sp.Ratio
+					} else {
+						g.SplitRatioTerminal = math.Round((1.0-sp.Ratio)*100) / 100
+					}
+				})
+				if err := a.cfgMgr.Save(); err != nil {
+					a.state.SetStatus(fmt.Sprintf("분할 비율 저장 실패: %v", err), 3*time.Second)
+				}
 			}
 		}
 	case input.DragTermSelect:
@@ -745,7 +832,7 @@ func (a *App) buildTerminalRenderOpts() ui.TerminalRenderOpts {
 		Focused: a.state.ActiveFocus == PanelTerminal && !a.state.Modal.HasBlockingOverTerminal(),
 	}
 	if a.state.Drag != nil {
-		if a.state.Drag.Kind == input.DragMoveTerm {
+		if a.state.Drag.Kind == input.DragMoveTerm || a.state.Drag.Kind == input.DragMoveMonitor {
 			opts.DragSourceID = a.state.Drag.SrcPaneID
 			opts.DropPreviewPaneID = a.state.Drag.PreviewPane
 			opts.DropPreviewZone = terminal.DropZone(a.state.Drag.PreviewZone)
@@ -780,6 +867,8 @@ func (a *App) buildOverlayState() ui.OverlayState {
 			ov.DragCurX = a.state.Drag.CurX
 			ov.DragCurY = a.state.Drag.CurY
 			ov.DragRatioPercent = a.state.Drag.RatioPercent
+		case input.DragMoveMonitor:
+			ov.DragKind = string(a.state.Drag.Kind)
 		case input.DragPanelSelect:
 			if a.state.Drag.Moved {
 				ov.PanelSelection = toPanelSelectionOverlay(a.state.Drag.Selection)
