@@ -116,6 +116,15 @@ func ComputeDashboard(height, width int, cfg config.GeneralConfig, terminalOpen 
 // ComputeColumnWidths는 최소 폭을 우선 보장하고 남은 가용 폭을 MaxWidth 상한을 지키면서
 // Water-filling 가중치 알고리즘으로 배분합니다.
 func ComputeColumnWidths(columns []config.ColumnSpec, availableWidth, gap int) []int {
+	return ComputeColumnWidthsForContent(columns, availableWidth, gap, nil)
+}
+
+// ComputeColumnWidthsForContent는 최소 폭을 우선 보장하고 남은 가용 폭을
+// 설정된 MaxWidth 상한과 각 컬럼의 실제 최대 표시 폭(contentWidths) 이내로 제한하여
+// Water-filling 가중치 알고리즘으로 배분합니다.
+// 데이터가 이미 잘리지 않는 컬럼은 더 이상 확장되지 않으며, 남는 여유 폭은
+// PORTS/COMMAND 등 콘텐츠가 긴 컬럼에 자동으로 할애됩니다.
+func ComputeColumnWidthsForContent(columns []config.ColumnSpec, availableWidth, gap int, contentWidths []int) []int {
 	if len(columns) == 0 {
 		return nil
 	}
@@ -131,6 +140,12 @@ func ComputeColumnWidths(columns []config.ColumnSpec, availableWidth, gap int) [
 		sumMin += w
 		if col.MaxWidth > 0 {
 			caps[i] = maxInt(w, col.MaxWidth)
+		}
+		if i < len(contentWidths) && contentWidths[i] > 0 {
+			need := maxInt(w, contentWidths[i])
+			if caps[i] == 0 || need < caps[i] {
+				caps[i] = need
+			}
 		}
 	}
 
