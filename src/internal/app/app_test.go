@@ -987,3 +987,139 @@ func TestAppImagePullProgressDetailAndErrorDetailE2E(t *testing.T) {
 	}
 	application.state.Modal.CloseAll()
 }
+
+func TestAppUnifiedSplitDragDockAndMonitorResize(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestDockerServer(t)
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgMgr := config.NewManager(cfgPath)
+
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(160, 36)
+
+	var panes []*terminal.Pane
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.8 (test)",
+		ShortTitle:    "dockmon v2.0.8",
+		Screen:        sim,
+		TerminalFactory: func(rows, cols int) (*terminal.Pane, error) {
+			p := terminal.NewStaticPane("bash", rows, cols)
+			panes = append(panes, p)
+			return p, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	application.runCtx = context.Background()
+	application.activeScreen = sim
+
+	// 초기 프레임 렌더 -> F4로 터미널 #1 오픈 -> 통합 분할 프레임 렌더
+	application.renderFrame(sim)
+	application.toggleTerminalPane()
+	application.renderFrame(sim)
+
+	t1 := application.terminalWS.FindLeaf(1)
+	mon := application.terminalWS.MonitorLeaf()
+	if t1 == nil || mon == nil || !application.isUnifiedSplitActive() {
+		t.Fatalf("expected unified split active with monitor and terminal #1")
+	}
+
+	// 1) 터미널 #1 타이틀 바를 끌어 모니터링 패널 하단(ZoneBottom)으로 드래그 도킹
+	startX := (t1.TitleSpan.StartX + t1.TitleSpan.EndX) / 2
+	startY := t1.LastRect.Y
+	dropX := mon.LastRect.X + mon.LastRect.W/2
+	dropY := mon.LastRect.Y + mon.LastRect.H - 2
+
+	application.handleEvent(sim, tcell.NewEventMouse(startX, startY, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(dropX, dropY, tcell.Button1, tcell.ModNone))
+	application.renderFrame(sim)
+	application.handleEvent(sim, tcell.NewEventMouse(dropX, dropY, tcell.ButtonNone, tcell.ModNone))
+	application.renderFrame(sim)
+
+	mon = application.terminalWS.MonitorLeaf()
+	t1 = application.terminalWS.FindLeaf(1)
+	if mon.LastRect.Y != 1 || t1.LastRect.Y != mon.LastRect.Y+mon.LastRect.H || mon.LastRect.W != 160 {
+		t.Fatalf("expected top monitor / bottom terminal after drag dock, got mon=%+v t1=%+v", mon.LastRect, t1.LastRect)
+	}
+
+	// 2) [1] CONTAINERS 탭 단순 클릭 시 이동 없이 탭 포커스만 전환
+	tab1 := application.state.LastHits.Tab1Span
+	tab1X := (tab1.StartX + tab1.EndX) / 2
+	tab1Y := application.state.LastHits.Layout.TopPanel.Y
+	application.state.FocusPanel(PanelImages)
+	application.handleEvent(sim, tcell.NewEventMouse(tab1X, tab1Y, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(tab1X, tab1Y, tcell.ButtonNone, tcell.ModNone))
+	if application.state.ActiveFocus != PanelContainers || application.terminalWS.MonitorLeaf().LastRect.Y != 1 {
+		t.Fatalf("plain click on [1] CONTAINERS should switch focus without moving panel: focus=%q", application.state.ActiveFocus)
+	}
+
+	// 3) [2] IMAGES 탭 드래그 시 모니터링 패널이 이동하지 않아야 함
+	tab2 := application.state.LastHits.Tab2Span
+	tab2X := (tab2.StartX + tab2.EndX) / 2
+	application.handleEvent(sim, tcell.NewEventMouse(tab2X, tab1Y, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(t1.LastRect.X+20, t1.LastRect.Y+5, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(t1.LastRect.X+20, t1.LastRect.Y+5, tcell.ButtonNone, tcell.ModNone))
+	application.renderFrame(sim)
+	if application.terminalWS.MonitorLeaf().LastRect.Y != 1 {
+		t.Fatalf("dragging [2] IMAGES tab must not move monitor panel")
+	}
+
+	// 4) [1] CONTAINERS 탭을 끌어 터미널 #1 중앙(ZoneCenter)에 드롭 -> 상단 터미널 / 하단 모니터링 스왑
+	application.handleEvent(sim, tcell.NewEventMouse(tab1X, tab1Y, tcell.Button1, tcell.ModNone))
+	swapX := t1.LastRect.X + t1.LastRect.W/2
+	swapY := t1.LastRect.Y + t1.LastRect.H/2
+	application.handleEvent(sim, tcell.NewEventMouse(swapX, swapY, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(swapX, swapY, tcell.ButtonNone, tcell.ModNone))
+	application.renderFrame(sim)
+
+	mon = application.terminalWS.MonitorLeaf()
+	t1 = application.terminalWS.FindLeaf(1)
+	if t1.LastRect.Y != 1 || mon.LastRect.Y != t1.LastRect.Y+t1.LastRect.H {
+		t.Fatalf("expected top terminal / bottom monitor after [1] CONTAINERS drag swap, got t1=%+v mon=%+v", t1.LastRect, mon.LastRect)
+	}
+
+	// 5) 하단 모니터링 패널 내부 [1/2]↔[3/4] 가로 경계선(DragDashV) 드래그 리사이즈가 MonitorRect 상대 좌표로 정확히 동작
+	dashVY := application.state.LastHits.Layout.BridgeList.Y - 1
+	targetY := mon.LastRect.Y + mon.LastRect.H/2
+	application.handleEvent(sim, tcell.NewEventMouse(20, dashVY, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(20, targetY, tcell.Button1, tcell.ModNone))
+	application.handleEvent(sim, tcell.NewEventMouse(20, targetY, tcell.ButtonNone, tcell.ModNone))
+	application.renderFrame(sim)
+	gotVRatio := cfgMgr.General().SplitRatioVertical
+	if gotVRatio < 0.40 || gotVRatio > 0.60 {
+		t.Fatalf("DragDashV inside bottom monitor unexpected SplitRatioVertical = %.2f (want ~0.50)", gotVRatio)
+	}
+
+	// 6) 모든 터미널 exit 시 전체 화면 모니터링 패널로 안전 복귀
+	for _, p := range panes {
+		p.MarkExited()
+	}
+	application.pruneExitedTerminals()
+	application.renderFrame(sim)
+	if application.state.TerminalOpen || application.state.LastHits.Layout.TopPanel.W != 160 {
+		t.Fatalf("expected full-screen monitor panel after terminal exit: open=%v top=%+v", application.state.TerminalOpen, application.state.LastHits.Layout.TopPanel)
+	}
+}

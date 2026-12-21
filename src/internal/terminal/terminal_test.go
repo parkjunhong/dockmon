@@ -258,3 +258,71 @@ func TestRealPTYPaneEchoAndImmediateExitPrune(t *testing.T) {
 		t.Errorf("after shell exit, PruneExited = (%v, %v), want (true, true)", closedAny, empty)
 	}
 }
+
+func TestWorkspaceUnifiedMonitorLeafDockSwapResizeAndPrune(t *testing.T) {
+	t.Parallel()
+
+	ws := NewWorkspaceWithFactory(func(rows, cols int) (*Pane, error) {
+		return NewStaticPane("bash", rows, cols), nil
+	}, nil)
+	ws.EnableMonitorLeaf(0.55)
+
+	ok, err := ws.EnsureOpen()
+	if err != nil || !ok {
+		t.Fatalf("EnsureOpen failed: ok=%v err=%v", ok, err)
+	}
+	if len(ws.AllLeaves()) != 1 || ws.MonitorLeaf() == nil {
+		t.Fatalf("expected 1 terminal leaf and 1 monitor leaf")
+	}
+
+	body := Rect{Y: 1, X: 0, H: 36, W: 160}
+	ws.Layout(body)
+	mon := ws.MonitorLeaf()
+	t1 := ws.FindLeaf(1)
+	if mon.LastRect.X != 0 || t1.LastRect.X <= mon.LastRect.X {
+		t.Fatalf("initial layout should place monitor left, terminal right: mon=%+v t1=%+v", mon.LastRect, t1.LastRect)
+	}
+
+	// 1) 터미널 #1 -> 모니터링 하단(ZoneBottom) 도킹: 상단 모니터링 / 하단 터미널 상하 분할
+	if !ws.MoveLeaf(1, MonitorPaneID, ZoneBottom) {
+		t.Fatalf("MoveLeaf(1 -> monitor bottom) failed")
+	}
+	ws.Layout(body)
+	mon = ws.MonitorLeaf()
+	t1 = ws.FindLeaf(1)
+	if mon.LastRect.Y != 1 || t1.LastRect.Y != mon.LastRect.Y+mon.LastRect.H || mon.LastRect.W != 160 || t1.LastRect.W != 160 {
+		t.Fatalf("after bottom dock, expected full-width top monitor / bottom terminal: mon=%+v t1=%+v", mon.LastRect, t1.LastRect)
+	}
+
+	// 2) 모니터링 <-> 터미널 #1 중앙(ZoneCenter) 스왑: 상단 터미널 / 하단 모니터링
+	if !ws.MoveLeaf(MonitorPaneID, 1, ZoneCenter) {
+		t.Fatalf("MoveLeaf(monitor -> 1 center swap) failed")
+	}
+	ws.Layout(body)
+	mon = ws.MonitorLeaf()
+	t1 = ws.FindLeaf(1)
+	if t1.LastRect.Y != 1 || mon.LastRect.Y != t1.LastRect.Y+t1.LastRect.H {
+		t.Fatalf("after center swap, expected top terminal / bottom monitor: t1=%+v mon=%+v", t1.LastRect, mon.LastRect)
+	}
+
+	// 3) FindAnyLeafAt vs FindLeafAt 구분 검증
+	if got := ws.FindLeafAt(mon.LastRect.X+5, mon.LastRect.Y+3); got != nil {
+		t.Fatalf("FindLeafAt inside monitor rect should return nil, got %+v", got)
+	}
+	if got := ws.FindAnyLeafAt(mon.LastRect.X+5, mon.LastRect.Y+3); got == nil || !got.IsMonitor {
+		t.Fatalf("FindAnyLeafAt inside monitor rect should return monitor leaf, got %+v", got)
+	}
+
+	// 4) FindParentSplit 조회 검증
+	sp, isFirst := ws.FindParentSplit(MonitorPaneID)
+	if sp == nil || sp.Orientation != OrientationH || isFirst {
+		t.Fatalf("FindParentSplit(MonitorPaneID) = (%+v, %v), want H and isFirst=false", sp, isFirst)
+	}
+
+	// 5) 모든 터미널 exit 시 PruneExited가 트리 전체를 비워 모니터링 패널이 전체 화면으로 복귀하도록 함
+	t1.Pane.MarkExited()
+	closedAny, empty := ws.PruneExited()
+	if !closedAny || !empty || ws.HasLeaves() || ws.MonitorLeaf() != nil {
+		t.Fatalf("PruneExited after last terminal exit = (%v, %v), hasLeaves=%v mon=%+v", closedAny, empty, ws.HasLeaves(), ws.MonitorLeaf())
+	}
+}

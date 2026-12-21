@@ -132,7 +132,7 @@ func (r *Renderer) Theme() Theme {
 // Render는 screen에 전체 대시보드 프레임을 그리고 보정된 스크롤·히트테스트 영역을 반환합니다.
 func (r *Renderer) Render(screen tcell.Screen, rs RenderState) RenderResult {
 	w, h := screen.Size()
-	layout := ComputeDashboard(h, w, rs.Config, rs.TerminalOpen)
+	layout := ComputeDashboardWithWorkspace(h, w, rs.Config, rs.TerminalOpen, rs.Terminal)
 
 	hits := HitAreas{
 		Layout:        layout,
@@ -168,7 +168,17 @@ func (r *Renderer) Render(screen tcell.Screen, rs RenderState) RenderResult {
 	)
 
 	if layout.TerminalPane != nil && rs.Terminal != nil {
-		RenderTerminalWorkspace(screen, *layout.TerminalPane, r.theme, rs.Terminal, rs.TerminalOpts)
+		termOpts := rs.TerminalOpts
+		if rs.Terminal.IsMonitorEnabled() && rs.Terminal.HasLeaves() {
+			termOpts.SkipLayout = true
+			termOpts.AllowSingleDrag = true
+		}
+		RenderTerminalWorkspace(screen, *layout.TerminalPane, r.theme, rs.Terminal, termOpts)
+	}
+
+	// 터미널 -> 모니터링 패널 드래그 도킹 반투명 프리뷰 오버레이
+	if rs.TerminalOpts.DropPreviewPaneID == terminal.MonitorPaneID && rs.TerminalOpts.DropPreviewZone != terminal.ZoneNone {
+		renderDropPreviewOverlay(screen, layout.MonitorRect, r.theme, rs.TerminalOpts.DropPreviewZone)
 	}
 
 	if rs.Overlay.PanelSelection != nil {

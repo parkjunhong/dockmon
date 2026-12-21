@@ -88,16 +88,20 @@ type TermSplitHit struct {
 
 // MouseGeometry는 한 프레임의 패널 및 터미널 분할선 배치 정보입니다.
 type MouseGeometry struct {
-	FooterY      int
-	TooSmall     bool
-	LogModalOpen bool
-	TopPanel     Rect
-	BridgeList   Rect
-	BridgeDetail Rect
-	HasTerminal  bool
-	TerminalPane Rect
-	TermLeaves   []TermLeafHit
-	TermSplits   []TermSplitHit
+	FooterY         int
+	TooSmall        bool
+	LogModalOpen    bool
+	UnifiedSplit    bool
+	MonitorRect     Rect
+	MonitorTab1Span Span
+	MonitorTab2Span Span
+	TopPanel        Rect
+	BridgeList      Rect
+	BridgeDetail    Rect
+	HasTerminal     bool
+	TerminalPane    Rect
+	TermLeaves      []TermLeafHit
+	TermSplits      []TermSplitHit
 }
 
 // HoverKind는 마우스 커서가 올라간 상호작용 경계·핸들의 종류입니다.
@@ -105,14 +109,15 @@ type HoverKind string
 
 // 지원되는 마우스 호버 대상 상수입니다.
 const (
-	HoverNone      HoverKind = ""
-	HoverTermBtnH  HoverKind = "term_btn_h"
-	HoverTermBtnV  HoverKind = "term_btn_v"
-	HoverTermTitle HoverKind = "term_title"
-	HoverTermNode  HoverKind = "term_node"
-	HoverTermSplit HoverKind = "term_split"
-	HoverDashV     HoverKind = "dash_v"
-	HoverDashH     HoverKind = "dash_h"
+	HoverNone       HoverKind = ""
+	HoverTermBtnH   HoverKind = "term_btn_h"
+	HoverTermBtnV   HoverKind = "term_btn_v"
+	HoverTermTitle  HoverKind = "term_title"
+	HoverMonitorTab HoverKind = "monitor_tab"
+	HoverTermNode   HoverKind = "term_node"
+	HoverTermSplit  HoverKind = "term_split"
+	HoverDashV      HoverKind = "dash_v"
+	HoverDashH      HoverKind = "dash_h"
 )
 
 // HoverTarget은 현재 마우스 호버 판정 결과와 권장 OSC 22 포인터·상태바 안내 문구입니다.
@@ -135,6 +140,7 @@ const (
 	DragTermSplit   DragKind = "term_split"
 	DragTermNode    DragKind = "term_node"
 	DragMoveTerm    DragKind = "move_term"
+	DragMoveMonitor DragKind = "move_monitor"
 	DragTermSelect  DragKind = "term_select"
 	DragPanelSelect DragKind = "panel_select"
 )
@@ -232,20 +238,21 @@ func (p *OSC22PointerWriter) SetPointer(shape string) {
 // 우선순위:
 //  1. [5.x] 분할 버튼([─], [│])
 //  2. [5.x] 타이틀 바 이동(term_title) — 가로 분할 하단 패인 타이틀 클릭이 분할선(term_node)보다 최우선
-//  3. [5] 내부 BSP 분할선(term_node)
-//  4. [1~4] <-> [5] 대시보드/터미널 경계선(term_split)
-//  5. [1/2] <-> [3/4] 상하 경계선(dash_v)
-//  6. [3] <-> [4] 좌우 경계선(dash_h)
+//  3. 통합 BSP 모드: 모니터링 패널 [1] CONTAINERS 탭(monitor_tab) 및 [2] IMAGES 탭 클릭 우선 보호
+//  4. BSP 분할선(term_node) — 통합 모드에서는 모니터링↔터미널 외곽 분할선 포함
+//  5. (비통합 모드) [1~4] <-> [5] 대시보드/터미널 경계선(term_split)
+//  6. [1/2] <-> [3/4] 상하 경계선(dash_v)
+//  7. [3] <-> [4] 좌우 경계선(dash_h)
 func DetectHover(geo MouseGeometry, x, y int) HoverTarget {
 	if geo.TooSmall {
 		return HoverTarget{Pointer: "default"}
 	}
 
-	if geo.HasTerminal && geo.TerminalPane.Contains(x, y) {
-		multi := len(geo.TermLeaves) > 1
+	if geo.HasTerminal {
+		multi := len(geo.TermLeaves) > 1 || geo.UnifiedSplit
 		// 1) [5.x] 분할 버튼 & 2) 타이틀 바 최우선 판정
 		for _, leaf := range geo.TermLeaves {
-			if y != leaf.Rect.Y {
+			if y != leaf.Rect.Y || !leaf.Rect.Contains(x, y) {
 				continue
 			}
 			if leaf.BtnHSpan.Contains(x) {
@@ -280,35 +287,53 @@ func DetectHover(geo MouseGeometry, x, y int) HoverTarget {
 			}
 		}
 
-		// 3) [5] 내부 BSP 분할선
-		for i := len(geo.TermSplits) - 1; i >= 0; i-- {
-			sp := geo.TermSplits[i]
-			if sp.DividerPos < 0 || !sp.Rect.Contains(x, y) {
-				continue
-			}
-			if sp.Orientation == "H" && (y == sp.DividerPos-1 || y == sp.DividerPos) {
+		// 3) 통합 BSP 모드: 모니터링 패널 [1] CONTAINERS 탭 드래그 핸들 및 [2] IMAGES 탭 클릭 보호
+		if geo.UnifiedSplit && !geo.LogModalOpen && y == geo.TopPanel.Y {
+			if geo.MonitorTab1Span.Contains(x) {
 				return HoverTarget{
-					Kind:        HoverTermNode,
-					ID:          sp.SplitID,
-					Orientation: "H",
-					Pointer:     "ns-resize",
-					Guide:       "[드래그] 내부 터미널 상/하 높이 비율 조절",
+					Kind:    HoverMonitorTab,
+					ID:      -1,
+					Pointer: "grab",
+					Guide:   "[드래그] [1] CONTAINERS 탭을 끌어 모니터링 패널 위치 이동 · [클릭] 탭 전환",
 				}
 			}
-			if sp.Orientation == "V" && (x == sp.DividerPos-1 || x == sp.DividerPos) {
-				return HoverTarget{
-					Kind:        HoverTermNode,
-					ID:          sp.SplitID,
-					Orientation: "V",
-					Pointer:     "ew-resize",
-					Guide:       "[드래그] 내부 터미널 좌/우 폭 비율 조절",
+			if geo.MonitorTab2Span.Contains(x) {
+				return HoverTarget{Pointer: "default"}
+			}
+		}
+
+		// 4) BSP 분할선 (통합 모드에서는 모니터링↔터미널 외곽 분할선 포함)
+		allowGlobalSplits := geo.UnifiedSplit && !geo.LogModalOpen
+		if allowGlobalSplits || geo.TerminalPane.Contains(x, y) {
+			for i := len(geo.TermSplits) - 1; i >= 0; i-- {
+				sp := geo.TermSplits[i]
+				if sp.DividerPos < 0 || !sp.Rect.Contains(x, y) {
+					continue
+				}
+				if sp.Orientation == "H" && (y == sp.DividerPos-1 || y == sp.DividerPos) {
+					return HoverTarget{
+						Kind:        HoverTermNode,
+						ID:          sp.SplitID,
+						Orientation: "H",
+						Pointer:     "ns-resize",
+						Guide:       "[드래그] 패널 상/하 높이 비율 조절",
+					}
+				}
+				if sp.Orientation == "V" && (x == sp.DividerPos-1 || x == sp.DividerPos) {
+					return HoverTarget{
+						Kind:        HoverTermNode,
+						ID:          sp.SplitID,
+						Orientation: "V",
+						Pointer:     "ew-resize",
+						Guide:       "[드래그] 패널 좌/우 폭 비율 조절",
+					}
 				}
 			}
 		}
 	}
 
-	// 4) 대시보드 <-> [5] 터미널 세로 경계선
-	if geo.HasTerminal && y >= 1 && y < geo.FooterY {
+	// 5) 비통합 모드 전용: 대시보드 <-> [5] 터미널 세로 경계선
+	if geo.HasTerminal && !geo.UnifiedSplit && y >= 1 && y < geo.FooterY {
 		if x == geo.TerminalPane.X-1 || x == geo.TerminalPane.X {
 			return HoverTarget{
 				Kind:        HoverTermSplit,
@@ -319,9 +344,9 @@ func DetectHover(geo MouseGeometry, x, y int) HoverTarget {
 		}
 	}
 
-	// 5~6) 좌측 대시보드 내부 경계선 (좌측 로그/스트림 모달이 덮고 있으면 비활성)
+	// 6~7) 모니터링 패널 내부 경계선 (좌측 로그/스트림 모달이 덮고 있으면 비활성)
 	if !geo.LogModalOpen {
-		// 5) 상단 [1/2] <-> 하단 [3/4] 가로 경계선
+		// 6) 상단 [1/2] <-> 하단 [3/4] 가로 경계선
 		if x >= geo.TopPanel.X && x < geo.TopPanel.X+geo.TopPanel.W {
 			if y == geo.BridgeList.Y-1 || y == geo.BridgeList.Y {
 				return HoverTarget{
@@ -333,7 +358,7 @@ func DetectHover(geo MouseGeometry, x, y int) HoverTarget {
 			}
 		}
 
-		// 6) 하단 [3] <-> [4] 세로 경계선
+		// 7) 하단 [3] <-> [4] 세로 경계선
 		if y >= geo.BridgeDetail.Y && y < geo.BridgeDetail.Y+geo.BridgeDetail.H {
 			if x == geo.BridgeDetail.X-1 || x == geo.BridgeDetail.X {
 				return HoverTarget{
