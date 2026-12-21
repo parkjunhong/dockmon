@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/parkjunhong/dockmon/src/internal/config"
+	"github.com/parkjunhong/dockmon/src/internal/terminal"
 )
 
 // 대시보드 렌더링 최소 터미널 크기 상수입니다.
@@ -37,6 +38,7 @@ func (r PanelRect) Contains(x, y int) bool {
 // DashboardLayout은 계산된 헤더, 상단 패널, 브릿지 목록/상세, 푸터 및 선택적 내부 터미널 영역입니다.
 type DashboardLayout struct {
 	Header             PanelRect
+	MonitorRect        PanelRect
 	TopPanel           PanelRect
 	BridgeList         PanelRect
 	BridgeDetail       PanelRect
@@ -50,6 +52,13 @@ type DashboardLayout struct {
 // ComputeDashboard는 현재 터미널 크기와 일반 설정(분할 비율·터미널 최소 폭)을 바탕으로
 // 4~5패널 반응형 대시보드 레이아웃을 계산합니다.
 func ComputeDashboard(height, width int, cfg config.GeneralConfig, terminalOpen bool) DashboardLayout {
+	return ComputeDashboardWithWorkspace(height, width, cfg, terminalOpen, nil)
+}
+
+// ComputeDashboardWithWorkspace는 통합 BSP 워크스페이스(ws)가 활성화된 경우
+// 모니터링 리프의 임의 좌표(X, Y, W, H) 내부에 [1/2], [3], [4]를 상대 배치하고
+// 좁은 모니터링 폭에서는 [3]↔[4] 최소폭을 비례 완화합니다.
+func ComputeDashboardWithWorkspace(height, width int, cfg config.GeneralConfig, terminalOpen bool, ws *terminal.Workspace) DashboardLayout {
 	safeW := maxInt(1, width)
 	header := PanelRect{Y: 0, X: 0, H: 1, W: safeW}
 	footer := PanelRect{Y: maxInt(0, height-1), X: 0, H: 1, W: safeW}
@@ -58,6 +67,7 @@ func ComputeDashboard(height, width int, cfg config.GeneralConfig, terminalOpen 
 		empty := PanelRect{Y: 1, X: 0, H: maxInt(1, height-2), W: safeW}
 		return DashboardLayout{
 			Header:       header,
+			MonitorRect:  empty,
 			TopPanel:     empty,
 			BridgeList:   empty,
 			BridgeDetail: empty,
@@ -72,6 +82,70 @@ func ComputeDashboard(height, width int, cfg config.GeneralConfig, terminalOpen 
 		effMinCols = maxInt(config.MinTerminalSafeCols, cfg.TerminalMinCols)
 	}
 	eligible := width >= effMinCols
+
+	// 통합 BSP 모드: 모니터링 패널([1]~[4] 그룹)과 터미널 리프들을 전체 body 영역에 자유 배치
+	if terminalOpen && eligible && ws != nil && ws.IsMonitorEnabled() && ws.HasLeaves() {
+		ws.Layout(terminal.Rect{Y: 1, X: 0, H: bodyH, W: width})
+		if monLeaf := ws.MonitorLeaf(); monLeaf != nil && monLeaf.HasRect {
+			monRect := PanelRect{
+				Y: monLeaf.LastRect.Y,
+				X: monLeaf.LastRect.X,
+				H: monLeaf.LastRect.H,
+				W: monLeaf.LastRect.W,
+			}
+			topH := maxInt(5, minInt(monRect.H-5, int(math.Round(float64(monRect.H)*cfg.SplitRatioVertical))))
+			bottomH := maxInt(1, monRect.H-topH)
+
+			minLeft := minInt(32, maxInt(16, monRect.W/3))
+			minRight := minInt(28, maxInt(16, monRect.W/3))
+			if minLeft+minRight > monRect.W {
+				minLeft = maxInt(8, monRect.W/2)
+				minRight = maxInt(8, monRect.W-minLeft)
+			}
+			leftW := clampInt(int(math.Round(float64(monRect.W)*cfg.SplitRatioHorizontal)), minLeft, maxInt(minLeft, monRect.W-minRight))
+			rightW := maxInt(1, monRect.W-leftW)
+
+			// 모든 터미널 리프를 감싸는 바운딩 박스 계산 (하위 호환용)
+			var termRect *PanelRect
+			leaves := ws.AllLeaves()
+			if len(leaves) > 0 && leaves[0].HasRect {
+				minX, minY := leaves[0].LastRect.X, leaves[0].LastRect.Y
+				maxX, maxY := minX+leaves[0].LastRect.W, minY+leaves[0].LastRect.H
+				for _, lf := range leaves[1:] {
+					if !lf.HasRect {
+						continue
+					}
+					if lf.LastRect.X < minX {
+						minX = lf.LastRect.X
+					}
+					if lf.LastRect.Y < minY {
+						minY = lf.LastRect.Y
+					}
+					if lf.LastRect.X+lf.LastRect.W > maxX {
+						maxX = lf.LastRect.X + lf.LastRect.W
+					}
+					if lf.LastRect.Y+lf.LastRect.H > maxY {
+						maxY = lf.LastRect.Y + lf.LastRect.H
+					}
+				}
+				tr := PanelRect{Y: minY, X: minX, H: maxInt(1, maxY-minY), W: maxInt(1, maxX-minX)}
+				termRect = &tr
+			}
+
+			return DashboardLayout{
+				Header:             header,
+				MonitorRect:        monRect,
+				TopPanel:           PanelRect{Y: monRect.Y, X: monRect.X, H: topH, W: monRect.W},
+				BridgeList:         PanelRect{Y: monRect.Y + topH, X: monRect.X, H: bottomH, W: leftW},
+				BridgeDetail:       PanelRect{Y: monRect.Y + topH, X: monRect.X + leftW, H: bottomH, W: rightW},
+				Footer:             footer,
+				TooSmall:           false,
+				TerminalPane:       termRect,
+				TerminalAutoHidden: false,
+				TerminalEligible:   eligible,
+			}
+		}
+	}
 
 	var termRect *PanelRect
 	autoHidden := false
@@ -102,6 +176,7 @@ func ComputeDashboard(height, width int, cfg config.GeneralConfig, terminalOpen 
 
 	return DashboardLayout{
 		Header:             header,
+		MonitorRect:        PanelRect{Y: 1, X: 0, H: bodyH, W: dashW},
 		TopPanel:           PanelRect{Y: 1, X: 0, H: topH, W: dashW},
 		BridgeList:         PanelRect{Y: 1 + topH, X: 0, H: bottomH, W: leftW},
 		BridgeDetail:       PanelRect{Y: 1 + topH, X: leftW, H: bottomH, W: rightW},

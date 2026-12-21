@@ -14,10 +14,13 @@ import (
 	"sort"
 )
 
-// BSP 리프 패인의 최소 허용 크기 상수입니다.
+// BSP 리프 패인의 최소 허용 크기 및 모니터링 리프 식별자 상수입니다.
 const (
-	MinLeafHeight = 5
-	MinLeafWidth  = 24
+	MonitorPaneID    = -1
+	MinLeafHeight    = 5
+	MinLeafWidth     = 24
+	MinMonitorHeight = 10
+	MinMonitorWidth  = 48
 )
 
 // Orientation은 BSP 분할 방향을 나타냅니다.
@@ -71,9 +74,10 @@ type TermNode interface {
 	isTermNode()
 }
 
-// TermLeaf는 단일 PTY 패인을 보유하는 BSP 리프 노드입니다.
+// TermLeaf는 단일 PTY 패인 또는 모니터링 패널([1]~[4] 그룹)을 보유하는 BSP 리프 노드입니다.
 type TermLeaf struct {
 	PaneID    int
+	IsMonitor bool
 	Pane      *Pane
 	LastRect  Rect
 	HasRect   bool
@@ -101,15 +105,32 @@ func (*TermSplit) isTermNode() {}
 // PaneFactory는 새 터미널 리프 생성 시 호출되는 패인 생성 함수 타입입니다.
 type PaneFactory func(rows, cols int) (*Pane, error)
 
-// Workspace는 다중 내부 터미널을 이진 분할 트리(BSP)로 관리하는 워크스페이스입니다.
+// Workspace는 다중 내부 터미널(및 선택적 모니터링 패널 리프)을 이진 분할 트리(BSP)로 관리하는 워크스페이스입니다.
 type Workspace struct {
-	shellCmd     string
-	onUpdate     func()
-	factory      PaneFactory
-	root         TermNode
-	activePaneID int
-	nextPaneID   int
-	nextSplitID  int
+	shellCmd            string
+	onUpdate            func()
+	factory             PaneFactory
+	root                TermNode
+	activePaneID        int
+	nextPaneID          int
+	nextSplitID         int
+	monitorEnabled      bool
+	defaultMonitorRatio float64
+}
+
+// EnableMonitorLeaf는 모니터링 패널([1]~[4] 그룹)을 통합 BSP 트리의 리프 노드로 편입합니다.
+// defaultRatio는 최초 오픈 시 모니터링 패널이 차지할 좌우 분할 비율(기본 0.56)입니다.
+func (w *Workspace) EnableMonitorLeaf(defaultRatio float64) {
+	w.monitorEnabled = true
+	if defaultRatio <= 0 {
+		defaultRatio = 0.56
+	}
+	w.defaultMonitorRatio = clampFloat(defaultRatio, 0.25, 0.80)
+}
+
+// IsMonitorEnabled는 모니터링 패널 리프 통합 모드가 활성화되어 있는지 반환합니다.
+func (w *Workspace) IsMonitorEnabled() bool {
+	return w.monitorEnabled
 }
 
 // NewWorkspace는 기본 creack/pty 팩토리로 새 Terminal Workspace를 생성합니다.
@@ -157,13 +178,38 @@ func (w *Workspace) newLeaf(rows, cols int) (*TermLeaf, error) {
 }
 
 // EnsureOpen은 열린 리프가 없으면 첫 번째 패인을 기동하고 활성 상태를 보장합니다.
+// 모니터링 통합 모드가 활성화된 경우 좌: 모니터링 패널 / 우: 터미널 #1 세로 분할로 시작합니다.
 func (w *Workspace) EnsureOpen() (bool, error) {
 	if w.root == nil {
 		leaf, err := w.newLeaf(24, 80)
 		if leaf == nil {
 			return false, err
 		}
-		w.root = leaf
+		if w.monitorEnabled {
+			monLeaf := &TermLeaf{
+				PaneID:    MonitorPaneID,
+				IsMonitor: true,
+				TitleSpan: Span{StartX: -1, EndX: -1},
+				BtnHSpan:  Span{StartX: -1, EndX: -1},
+				BtnVSpan:  Span{StartX: -1, EndX: -1},
+			}
+			sid := w.nextSplitID
+			w.nextSplitID++
+			ratio := w.defaultMonitorRatio
+			if ratio <= 0 {
+				ratio = 0.56
+			}
+			w.root = &TermSplit{
+				SplitID:     sid,
+				Orientation: OrientationV,
+				Ratio:       ratio,
+				First:       monLeaf,
+				Second:      leaf,
+				DividerPos:  -1,
+			}
+		} else {
+			w.root = leaf
+		}
 		w.activePaneID = leaf.PaneID
 		return leaf.Pane.IsAlive(), err
 	}
@@ -176,9 +222,9 @@ func (w *Workspace) EnsureOpen() (bool, error) {
 	return w.root != nil, nil
 }
 
-// HasLeaves는 현재 워크스페이스에 1개 이상의 리프가 존재하는지 반환합니다.
+// HasLeaves는 현재 워크스페이스에 1개 이상의 터미널 리프가 존재하는지 반환합니다.
 func (w *Workspace) HasLeaves() bool {
-	return w.root != nil
+	return len(w.AllLeaves()) > 0
 }
 
 // ActivePaneID는 현재 활성 터미널 리프의 식별자를 반환합니다(없으면 0).
@@ -195,8 +241,27 @@ func (w *Workspace) SetActive(paneID int) bool {
 	return true
 }
 
-// AllLeaves는 트리 중위 순회 순서대로 모든 리프 노드를 반환합니다.
+// AllLeaves는 트리 중위 순회 순서대로 모든 터미널 리프 노드(모니터링 리프 제외)를 반환합니다.
 func (w *Workspace) AllLeaves() []*TermLeaf {
+	var out []*TermLeaf
+	var walk func(TermNode)
+	walk = func(n TermNode) {
+		switch v := n.(type) {
+		case *TermLeaf:
+			if !v.IsMonitor {
+				out = append(out, v)
+			}
+		case *TermSplit:
+			walk(v.First)
+			walk(v.Second)
+		}
+	}
+	walk(w.root)
+	return out
+}
+
+// AllAnyLeaves는 트리 중위 순회 순서대로 모니터링 리프를 포함한 모든 리프 노드를 반환합니다.
+func (w *Workspace) AllAnyLeaves() []*TermLeaf {
 	var out []*TermLeaf
 	var walk func(TermNode)
 	walk = func(n TermNode) {
@@ -210,6 +275,16 @@ func (w *Workspace) AllLeaves() []*TermLeaf {
 	}
 	walk(w.root)
 	return out
+}
+
+// MonitorLeaf는 통합 BSP 트리 내 모니터링 패널 리프를 찾아 반환합니다(없으면 nil).
+func (w *Workspace) MonitorLeaf() *TermLeaf {
+	for _, leaf := range w.AllAnyLeaves() {
+		if leaf.IsMonitor {
+			return leaf
+		}
+	}
+	return nil
 }
 
 // AllSplits는 트리 전위 순회 순서대로 모든 분할 노드를 반환합니다.
@@ -227,12 +302,25 @@ func (w *Workspace) AllSplits() []*TermSplit {
 	return out
 }
 
-// FindLeaf는 paneID에 해당하는 리프를 찾아 반환합니다.
+// FindLeaf는 paneID에 해당하는 터미널 리프를 찾아 반환합니다(모니터링 리프 제외).
 func (w *Workspace) FindLeaf(paneID int) *TermLeaf {
 	if paneID <= 0 {
 		return nil
 	}
 	for _, leaf := range w.AllLeaves() {
+		if leaf.PaneID == paneID {
+			return leaf
+		}
+	}
+	return nil
+}
+
+// FindAnyLeaf는 MonitorPaneID(-1)를 포함하여 paneID에 해당하는 리프를 찾아 반환합니다.
+func (w *Workspace) FindAnyLeaf(paneID int) *TermLeaf {
+	if paneID == 0 {
+		return nil
+	}
+	for _, leaf := range w.AllAnyLeaves() {
 		if leaf.PaneID == paneID {
 			return leaf
 		}
@@ -384,7 +472,35 @@ func (w *Workspace) PruneExited() (closedAny bool, empty bool) {
 	return true, false
 }
 
-// Layout은 지정된 전체 [5] 영역(rect)에 맞추어 모든 리프/분할 노드의 좌표를 계산하고
+func minSubtreeSize(node TermNode, ori Orientation) int {
+	switch v := node.(type) {
+	case *TermLeaf:
+		if v.IsMonitor {
+			if ori == OrientationH {
+				return MinMonitorHeight
+			}
+			return MinMonitorWidth
+		}
+		if ori == OrientationH {
+			return MinLeafHeight
+		}
+		return MinLeafWidth
+	case *TermSplit:
+		s1 := minSubtreeSize(v.First, ori)
+		s2 := minSubtreeSize(v.Second, ori)
+		if v.Orientation == ori {
+			return s1 + s2
+		}
+		return maxInt(s1, s2)
+	default:
+		if ori == OrientationH {
+			return MinLeafHeight
+		}
+		return MinLeafWidth
+	}
+}
+
+// Layout은 지정된 전체 영역(rect)에 맞추어 모든 리프/분할 노드의 좌표를 계산하고
 // 살아있는 PTY 패인의 크기를 동기화합니다.
 func (w *Workspace) Layout(rect Rect) {
 	var apply func(TermNode, Rect)
@@ -393,24 +509,36 @@ func (w *Workspace) Layout(rect Rect) {
 		case *TermLeaf:
 			v.LastRect = r
 			v.HasRect = true
-			innerH := maxInt(MinEmulatorRows, r.H-2)
-			innerW := maxInt(MinEmulatorCols, r.W-2)
-			if v.Pane != nil {
+			if !v.IsMonitor && v.Pane != nil {
+				innerH := maxInt(MinEmulatorRows, r.H-2)
+				innerW := maxInt(MinEmulatorCols, r.W-2)
 				v.Pane.Resize(innerH, innerW)
 			}
 		case *TermSplit:
 			v.LastRect = r
 			v.HasRect = true
 			if v.Orientation == OrientationH {
-				minH := minInt(MinLeafHeight, maxInt(3, r.H/2))
-				h1 := clampInt(int(math.Round(float64(r.H)*v.Ratio)), minH, maxInt(minH, r.H-minH))
+				min1 := minSubtreeSize(v.First, OrientationH)
+				min2 := minSubtreeSize(v.Second, OrientationH)
+				if r.H < min1+min2 {
+					total := maxInt(1, min1+min2)
+					min1 = clampInt((r.H*min1)/total, 3, maxInt(3, r.H-3))
+					min2 = maxInt(3, r.H-min1)
+				}
+				h1 := clampInt(int(math.Round(float64(r.H)*v.Ratio)), min1, maxInt(min1, r.H-min2))
 				h2 := maxInt(1, r.H-h1)
 				v.DividerPos = r.Y + h1
 				apply(v.First, Rect{Y: r.Y, X: r.X, H: h1, W: r.W})
 				apply(v.Second, Rect{Y: r.Y + h1, X: r.X, H: h2, W: r.W})
 			} else {
-				minW := minInt(MinLeafWidth, maxInt(12, r.W/2))
-				w1 := clampInt(int(math.Round(float64(r.W)*v.Ratio)), minW, maxInt(minW, r.W-minW))
+				min1 := minSubtreeSize(v.First, OrientationV)
+				min2 := minSubtreeSize(v.Second, OrientationV)
+				if r.W < min1+min2 {
+					total := maxInt(1, min1+min2)
+					min1 = clampInt((r.W*min1)/total, 12, maxInt(12, r.W-12))
+					min2 = maxInt(12, r.W-min1)
+				}
+				w1 := clampInt(int(math.Round(float64(r.W)*v.Ratio)), min1, maxInt(min1, r.W-min2))
 				w2 := maxInt(1, r.W-w1)
 				v.DividerPos = r.X + w1
 				apply(v.First, Rect{Y: r.Y, X: r.X, H: r.H, W: w1})
@@ -423,7 +551,7 @@ func (w *Workspace) Layout(rect Rect) {
 	}
 }
 
-// FindLeafAt은 화면 좌표 (x, y)를 포함하는 터미널 리프를 반환합니다.
+// FindLeafAt은 화면 좌표 (x, y)를 포함하는 터미널 리프를 반환합니다(모니터링 리프 제외).
 func (w *Workspace) FindLeafAt(x, y int) *TermLeaf {
 	for _, leaf := range w.AllLeaves() {
 		if leaf.HasRect && leaf.LastRect.Contains(x, y) {
@@ -431,6 +559,38 @@ func (w *Workspace) FindLeafAt(x, y int) *TermLeaf {
 		}
 	}
 	return nil
+}
+
+// FindAnyLeafAt은 모니터링 리프를 포함해 화면 좌표 (x, y)를 포함하는 리프를 반환합니다.
+func (w *Workspace) FindAnyLeafAt(x, y int) *TermLeaf {
+	for _, leaf := range w.AllAnyLeaves() {
+		if leaf.HasRect && leaf.LastRect.Contains(x, y) {
+			return leaf
+		}
+	}
+	return nil
+}
+
+// FindParentSplit은 지정 paneID 리프의 직계 부모 분할 노드와 First 자식 여부를 반환합니다.
+func (w *Workspace) FindParentSplit(paneID int) (*TermSplit, bool) {
+	var walk func(TermNode) (*TermSplit, bool)
+	walk = func(n TermNode) (*TermSplit, bool) {
+		sp, ok := n.(*TermSplit)
+		if !ok {
+			return nil, false
+		}
+		if fl, ok := sp.First.(*TermLeaf); ok && fl.PaneID == paneID {
+			return sp, true
+		}
+		if sl, ok := sp.Second.(*TermLeaf); ok && sl.PaneID == paneID {
+			return sp, false
+		}
+		if found, isFirst := walk(sp.First); found != nil {
+			return found, isFirst
+		}
+		return walk(sp.Second)
+	}
+	return walk(w.root)
 }
 
 // FindSplit은 splitID에 해당하는 분할 노드를 반환합니다.
@@ -513,20 +673,29 @@ func DetectDropZone(target *TermLeaf, x, y int) DropZone {
 }
 
 // MoveLeaf는 srcID 리프를 dstID 리프의 지정 구역(center=교환, 상하좌우=재분할 도킹)으로 이동합니다.
+// MonitorPaneID(-1)와 터미널 PaneID를 구분 없이 동일하게 지원합니다.
 func (w *Workspace) MoveLeaf(srcID, dstID int, zone DropZone) bool {
-	if srcID == dstID || srcID <= 0 || dstID <= 0 {
+	if srcID == dstID || srcID == 0 || dstID == 0 {
 		return false
 	}
-	src := w.FindLeaf(srcID)
-	dst := w.FindLeaf(dstID)
+	src := w.FindAnyLeaf(srcID)
+	dst := w.FindAnyLeaf(dstID)
 	if src == nil || dst == nil {
 		return false
 	}
 
 	if zone == ZoneCenter {
 		src.PaneID, dst.PaneID = dst.PaneID, src.PaneID
+		src.IsMonitor, dst.IsMonitor = dst.IsMonitor, src.IsMonitor
 		src.Pane, dst.Pane = dst.Pane, src.Pane
-		w.activePaneID = srcID
+		src.TitleSpan, dst.TitleSpan = dst.TitleSpan, src.TitleSpan
+		src.BtnHSpan, dst.BtnHSpan = dst.BtnHSpan, src.BtnHSpan
+		src.BtnVSpan, dst.BtnVSpan = dst.BtnVSpan, src.BtnVSpan
+		if srcID != MonitorPaneID {
+			w.activePaneID = srcID
+		} else if dstID != MonitorPaneID {
+			w.activePaneID = dstID
+		}
 		return true
 	}
 
@@ -568,7 +737,9 @@ func (w *Workspace) MoveLeaf(srcID, dstID int, zone DropZone) bool {
 	}
 
 	w.root = replaceNode(newRoot, dstID, splitNode)
-	w.activePaneID = detached.PaneID
+	if !detached.IsMonitor {
+		w.activePaneID = detached.PaneID
+	}
 	return true
 }
 

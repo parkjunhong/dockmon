@@ -18,7 +18,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.21.1"
+const FileVersion = "2026.12.21.2"
 
 // 대시보드 패널 포커스 식별자 상수입니다.
 const (

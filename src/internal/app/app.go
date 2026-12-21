@@ -120,6 +120,7 @@ func NewApp(opts Options) (*App, error) {
 	} else {
 		a.terminalWS = terminal.NewWorkspace(opts.ShellCmd, a.notifyRender)
 	}
+	a.terminalWS.EnableMonitorLeaf(gen.SplitRatioTerminal)
 	return a, nil
 }
 
@@ -861,9 +862,9 @@ func (a *App) handleKey(screen tcell.Screen, ev *tcell.EventKey) bool {
 func (a *App) handleNormalLeftClick(x, y int) {
 	hits := a.state.LastHits
 
-	// 좌측 로그/스트림 뷰 오픈 중: 우측 [5] 클릭 시 터미널 포커스 전환, 좌측 클릭 시 로그 뷰 포커스 복귀
+	// 좌측 로그/스트림 뷰 오픈 중: 터미널 리프 클릭 시 터미널 포커스 전환, 모니터링 영역 클릭 시 로그 뷰 포커스 복귀
 	if a.state.Modal.Stream != nil {
-		if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
+		if a.isTerminalVisible() && a.terminalWS.FindLeafAt(x, y) != nil {
 			a.state.FocusPanel(PanelTerminal)
 			if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
 				a.terminalWS.SetActive(leaf.PaneID)
@@ -923,13 +924,13 @@ func (a *App) handleNormalLeftClick(x, y int) {
 		}
 	}
 
-	// 우측 [5] TERMINAL 클릭 -> 해당 리프 포커스 전환
-	if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
-		a.state.FocusPanel(PanelTerminal)
+	// [5] TERMINAL 리프 클릭 -> 해당 리프 포커스 전환
+	if a.isTerminalVisible() {
 		if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+			a.state.FocusPanel(PanelTerminal)
 			a.terminalWS.SetActive(leaf.PaneID)
+			return
 		}
-		return
 	}
 
 	a.selectPanelAndRowAt(x, y)
@@ -969,14 +970,20 @@ func (a *App) selectPanelAndRowAt(x, y int) {
 func (a *App) handleWheel(x, y, delta int) {
 	hits := a.state.LastHits
 	if a.state.Modal.Stream != nil {
-		if hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen {
+		if a.isTerminalVisible() {
 			if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
 				leaf.Pane.Emulator().ScrollView(delta)
+				return
 			}
-		} else {
-			a.state.Modal.Stream.HandleWheel(delta)
 		}
+		a.state.Modal.Stream.HandleWheel(delta)
 		return
+	}
+	if a.isTerminalVisible() {
+		if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
+			leaf.Pane.Emulator().ScrollView(delta)
+			return
+		}
 	}
 	switch {
 	case hits.Layout.TopPanel.Contains(x, y):
@@ -992,10 +999,6 @@ func (a *App) handleWheel(x, y, delta int) {
 		a.state.DetailScrollY += delta
 		if a.state.DetailScrollY < 0 {
 			a.state.DetailScrollY = 0
-		}
-	case hits.Layout.TerminalPane != nil && hits.Layout.TerminalPane.Contains(x, y) && a.state.TerminalOpen:
-		if leaf := a.terminalWS.FindLeafAt(x, y); leaf != nil {
-			leaf.Pane.Emulator().ScrollView(delta)
 		}
 	}
 }
@@ -1162,6 +1165,37 @@ func (a *App) adjustHorizontalRatio(delta float64) {
 }
 
 func (a *App) adjustTerminalRatio(delta float64) {
+	if a.isUnifiedSplitActive() {
+		if sp, isFirst := a.terminalWS.FindParentSplit(terminal.MonitorPaneID); sp != nil && sp.Orientation == terminal.OrientationV {
+			next := sp.Ratio + delta
+			if !isFirst {
+				next = sp.Ratio - delta
+			}
+			if next < 0.20 {
+				next = 0.20
+			} else if next > 0.80 {
+				next = 0.80
+			}
+			sp.Ratio = math.Round(next*100) / 100
+			a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
+				if isFirst {
+					g.SplitRatioTerminal = sp.Ratio
+				} else {
+					g.SplitRatioTerminal = math.Round((1.0-sp.Ratio)*100) / 100
+				}
+			})
+			applied := sp.Ratio
+			if !isFirst {
+				applied = 1.0 - sp.Ratio
+			}
+			if err := a.cfgMgr.Save(); err != nil {
+				a.state.SetStatus(fmt.Sprintf("모니터링 폭 비율 %.0f%% (저장 실패: %v)", applied*100, err), 3*time.Second)
+				return
+			}
+			a.state.SetStatus(fmt.Sprintf("모니터링/터미널 좌우 비율: %.0f%%", applied*100), 2*time.Second)
+			return
+		}
+	}
 	a.cfgMgr.UpdateGeneral(func(g *config.GeneralConfig) {
 		g.SplitRatioTerminal += delta
 	})

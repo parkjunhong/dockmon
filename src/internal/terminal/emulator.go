@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.16.1"
+const FileVersion = "2026.12.21.1"
 
 // 기본 스크롤백 및 최소 에뮬레이터 크기 상수입니다.
 const (

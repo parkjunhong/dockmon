@@ -239,3 +239,66 @@ func TestDetectHoverTitlePriorityOverHorizontalDivider(t *testing.T) {
 		t.Errorf("auto_copy status note mismatch")
 	}
 }
+
+func TestDetectHoverUnifiedSplitMonitorTabAndProtection(t *testing.T) {
+	t.Parallel()
+
+	// 상단 터미널 #1 / 하단 모니터링 패널 상하 분할 상태 (y=16이 외곽 가로 분할선 == 모니터링 TopPanel.Y)
+	geo := MouseGeometry{
+		FooterY:         35,
+		UnifiedSplit:    true,
+		HasTerminal:     true,
+		MonitorRect:     Rect{Y: 16, X: 0, H: 19, W: 140},
+		MonitorTab1Span: Span{StartX: 2, EndX: 24},
+		MonitorTab2Span: Span{StartX: 25, EndX: 42},
+		TopPanel:        Rect{Y: 16, X: 0, H: 10, W: 140},
+		BridgeList:      Rect{Y: 26, X: 0, H: 9, W: 60},
+		BridgeDetail:    Rect{Y: 26, X: 60, H: 9, W: 80},
+		TerminalPane:    Rect{Y: 1, X: 0, H: 15, W: 140},
+		TermLeaves: []TermLeafHit{
+			{
+				PaneID:    1,
+				Rect:      Rect{Y: 1, X: 0, H: 15, W: 140},
+				TitleSpan: Span{StartX: 2, EndX: 22},
+				BtnHSpan:  Span{StartX: 132, EndX: 135},
+				BtnVSpan:  Span{StartX: 135, EndX: 138},
+			},
+		},
+		TermSplits: []TermSplitHit{
+			{
+				SplitID:     1,
+				Orientation: "H",
+				Rect:        Rect{Y: 1, X: 0, H: 34, W: 140},
+				DividerPos:  16,
+			},
+		},
+	}
+
+	// 1) 터미널 1개만 있어도 통합 분할 모드에서는 타이틀 바가 grab 드래그 가능해야 함
+	if got := DetectHover(geo, 10, 1); got.Kind != HoverTermTitle || got.ID != 1 || got.Pointer != "grab" {
+		t.Errorf("single terminal title hover in unified mode = %+v, want HoverTermTitle grab", got)
+	}
+
+	// 2) [1] CONTAINERS 탭만 HoverMonitorTab(grab)으로 판정
+	if got := DetectHover(geo, 10, 16); got.Kind != HoverMonitorTab || got.Pointer != "grab" {
+		t.Errorf("[1] CONTAINERS tab hover = %+v, want HoverMonitorTab grab", got)
+	}
+
+	// 3) [2] IMAGES 탭은 드래그 불가이며, 외곽 가로 분할선(y=16)보다 우선 보호(HoverNone)되어야 함
+	if got := DetectHover(geo, 30, 16); got.Kind != HoverNone {
+		t.Errorf("[2] IMAGES tab hover on top border should be protected (HoverNone), got %+v", got)
+	}
+
+	// 4) 탭 영역 밖 외곽 가로 분할선(x=80, y=16)은 HoverTermNode(ns-resize)로 정상 판정
+	if got := DetectHover(geo, 80, 16); got.Kind != HoverTermNode || got.Orientation != "H" || got.Pointer != "ns-resize" {
+		t.Errorf("outer H split divider hover = %+v, want HoverTermNode H ns-resize", got)
+	}
+
+	// 5) 하단 모니터링 패널 내부 경계선([1/2]↔[3/4], [3]↔[4])도 정상 판정
+	if got := DetectHover(geo, 20, 26); got.Kind != HoverDashV || got.Pointer != "ns-resize" {
+		t.Errorf("inner dash_v hover in bottom monitor = %+v, want HoverDashV", got)
+	}
+	if got := DetectHover(geo, 59, 30); got.Kind != HoverDashH || got.Pointer != "ew-resize" {
+		t.Errorf("inner dash_h hover in bottom monitor = %+v, want HoverDashH", got)
+	}
+}
