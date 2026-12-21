@@ -284,3 +284,108 @@ func TestHeaderHostnameFormatAndResponsiveShrink(t *testing.T) {
 		t.Errorf("empty hostname header has stray separator: %q", hdrEmpty)
 	}
 }
+
+func TestComputeColumnWidthsForContentAndPanelRedistribution(t *testing.T) {
+	t.Parallel()
+
+	// [NAMES(min18,max0), STATUS(min16,max26), IMAGE(min24,max0), PORTS(min20,max0), ID(min12,max14), COMMAND(min16,max0)]
+	allCols := config.DefaultContainerColumns()
+	cols := []config.ColumnSpec{allCols[0], allCols[1], allCols[2], allCols[3], allCols[4], allCols[5]}
+
+	// 1) 짧은 컬럼(NAMES=12, STATUS=19, IMAGE=28)은 잘리지 않는 폭에서 멈추고,
+	//    남은 폭이 긴 컬럼(PORTS=70, COMMAND=80)에 우선 할애되어야 함
+	contentW := []int{12, 19, 28, 70, 12, 80}
+	widths := ComputeColumnWidthsForContent(cols, 200, 2, contentW)
+	if widths[0] != 18 {
+		t.Errorf("NAMES width = %d, want 18 (MinWidth, content=12)", widths[0])
+	}
+	if widths[1] != 19 {
+		t.Errorf("STATUS width = %d, want 19 (stopped at content < MaxWidth=26)", widths[1])
+	}
+	if widths[2] != 28 {
+		t.Errorf("IMAGE width = %d, want 28 (stopped at content)", widths[2])
+	}
+	if widths[4] != 12 {
+		t.Errorf("ID width = %d, want 12 (fixed weight=0)", widths[4])
+	}
+	// 여유 폭(200 - 10(gaps) - (18+19+28+12) = 123)이 PORTS(70)와 COMMAND(80)에 분배되어 둘 다 크게 확장되어야 함
+	if widths[3] < 60 || widths[5] < 45 {
+		t.Errorf("long columns PORTS/COMMAND did not receive redistributed width: widths=%v", widths)
+	}
+
+	// 2) MaxWidth 상한 엄수: STATUS 콘텐츠가 40자여도 MaxWidth(26) 초과 금지
+	overMaxW := ComputeColumnWidthsForContent(cols, 240, 2, []int{12, 40, 28, 70, 12, 80})
+	if overMaxW[1] != 26 {
+		t.Errorf("STATUS width = %d, want 26 (MaxWidth cap)", overMaxW[1])
+	}
+
+	// 3) 패널 폭이 모든 콘텐츠 합보다 훨씬 넓어도 각 컬럼은 필요 폭 이상 불필요하게 늘어나지 않음
+	veryWide := ComputeColumnWidthsForContent(cols, 400, 2, contentW)
+	wantExact := []int{18, 19, 28, 70, 12, 80}
+	for i, want := range wantExact {
+		if veryWide[i] != want {
+			t.Errorf("veryWide[%d] = %d, want %d (all=%v)", i, veryWide[i], want, veryWide)
+		}
+	}
+
+	// 4) 실제 Renderer.Render에서 짧은 컬럼이 여유 폭을 양보해 긴 PORTS와 COMMAND가 모두 잘리지 않고 표출되는지 검증
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(210, 28)
+
+	longPorts := "0.0.0.0:8080->80/tcp, 0.0.0.0:8443->443/tcp, [::]:8080->80/tcp"
+	longCmd := "/usr/local/bin/server --config /etc/app/prod.yaml --workers 8"
+	snap := docker.MonitorSnapshot{
+		Timestamp: "2026-12-21 15:45:00",
+		ModeLabel: "Rootful",
+		DockerOK:  true,
+		Containers: []docker.ContainerRecord{
+			{
+				IDShort: "abc123456789",
+				Names:   "api",
+				Status:  "Up 2 hours",
+				State:   "running",
+				Image:   "nginx:1.27",
+				Ports:   longPorts,
+				Command: longCmd,
+			},
+		},
+		Images: []docker.ImageRecord{
+			{IDShort: "img123456789", Repository: "nginx", Tag: "1.27", DiskUsage: "180MB", Extra: "U"},
+		},
+		Networks: []network.BridgeNetworkRecord{
+			{NetID: "net1", IDShort: "net123456789", Name: "br-very-long-service-network-name", Gateway: "172.30.0.1", RxBPS: 1024, TxBPS: 2048},
+		},
+	}
+
+	renderer := NewRenderer(config.ThemeTokyoNight)
+	rs := RenderState{
+		VersionTitle:     "dockmon v2.0.7",
+		ShortTitle:       "dockmon v2.0.7",
+		Config:           config.DefaultGeneralConfig(),
+		Snapshot:         snap,
+		EventsLive:       true,
+		IntervalSec:      1.0,
+		ActiveFocus:      "containers",
+		TopActiveTab:     "containers",
+		ContainerColumns: cols,
+		ImageColumns:     config.DefaultImageColumns(),
+		BridgeColumns:    config.DefaultBridgeColumns()[:3],
+		Containers:       snap.Containers,
+		ImageRows:        BuildImageDisplayRows(snap.Images, true, nil, "", true),
+		Bridges:          snap.Networks,
+	}
+	renderer.Render(sim, rs)
+	sim.Show()
+
+	rowLine := readSimRow(t, sim, 3)
+	if !strings.Contains(rowLine, longPorts) {
+		t.Errorf("expected full PORTS without truncation on wide panel, got row: %q", rowLine)
+	}
+	if !strings.Contains(rowLine, longCmd) {
+		t.Errorf("expected full COMMAND without truncation after redistributing spare width, got row: %q", rowLine)
+	}
+}

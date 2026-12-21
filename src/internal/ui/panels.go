@@ -85,13 +85,23 @@ func (r *Renderer) renderTopPanel(screen tcell.Screen, rect PanelRect, rs Render
 	if activeTab == "images" {
 		columns = rs.ImageColumns
 	}
-	tableAvail := maxInt(1, innerW-2)
-	colWidths := ComputeColumnWidths(columns, tableAvail, 2)
-
 	hdrLabels := make([]string, len(columns))
 	for i, col := range columns {
 		hdrLabels[i] = formatColHeaderLabel(col, rs.TopSortKey, rs.TopSortAsc)
 	}
+	var contentWidths []int
+	if activeTab == "images" {
+		contentWidths = measureColumnContentWidths(columns, hdrLabels, len(rs.ImageRows), func(rIdx int, colKey string) string {
+			return rs.ImageRows[rIdx].GetField(colKey)
+		})
+	} else {
+		contentWidths = measureColumnContentWidths(columns, hdrLabels, len(rs.Containers), func(rIdx int, colKey string) string {
+			return rs.Containers[rIdx].GetField(colKey)
+		})
+	}
+	tableAvail := maxInt(1, innerW-2)
+	colWidths := ComputeColumnWidthsForContent(columns, tableAvail, 2, contentWidths)
+
 	headerFull := joinRowCells(hdrLabels, colWidths)
 	maxHOffset := maxInt(0, DisplayWidth(headerFull)-tableAvail)
 	effHOffset := minInt(maxInt(0, rs.TopHOffset), maxHOffset)
@@ -265,13 +275,16 @@ func (r *Renderer) renderBridgeList(screen tcell.Screen, rect PanelRect, rs Rend
 	hits.BridgeRowsH = rowsH
 
 	columns := rs.BridgeColumns
-	tableAvail := maxInt(1, innerW-2)
-	colWidths := ComputeColumnWidths(columns, tableAvail, 2)
-
 	hdrLabels := make([]string, len(columns))
 	for i, col := range columns {
 		hdrLabels[i] = formatColHeaderLabel(col, rs.BridgeSortKey, rs.BridgeSortAsc)
 	}
+	contentWidths := measureColumnContentWidths(columns, hdrLabels, len(rs.Bridges), func(rIdx int, colKey string) string {
+		return rs.Bridges[rIdx].GetField(colKey)
+	})
+	tableAvail := maxInt(1, innerW-2)
+	colWidths := ComputeColumnWidthsForContent(columns, tableAvail, 2, contentWidths)
+
 	headerFull := joinRowCells(hdrLabels, colWidths)
 	maxHOffset := maxInt(0, DisplayWidth(headerFull)-tableAvail)
 	effHOffset := minInt(maxInt(0, rs.BridgeHOffset), maxHOffset)
@@ -483,6 +496,28 @@ func formatColHeaderLabel(col config.ColumnSpec, sortKey string, sortAsc bool) s
 		return col.Label + " ▼"
 	}
 	return col.Label
+}
+
+func measureColumnContentWidths(
+	columns []config.ColumnSpec,
+	hdrLabels []string,
+	rowCount int,
+	cellAt func(rowIdx int, colKey string) string,
+) []int {
+	widths := make([]int, len(columns))
+	for i := range columns {
+		if i < len(hdrLabels) {
+			widths[i] = DisplayWidth(hdrLabels[i])
+		}
+	}
+	for rIdx := 0; rIdx < rowCount; rIdx++ {
+		for cIdx, col := range columns {
+			if w := DisplayWidth(SanitizeText(cellAt(rIdx, col.Key))); w > widths[cIdx] {
+				widths[cIdx] = w
+			}
+		}
+	}
+	return widths
 }
 
 func joinRowCells(values []string, widths []int) string {
