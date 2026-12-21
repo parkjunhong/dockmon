@@ -40,6 +40,306 @@ var ErrInvalidImagePath = errors.New("유효하지 않은 이미지 아카이브
 // ErrImageInUse는 컨테이너가 사용 중인(EXTRA=U) 이미지 삭제를 시도할 때 반환됩니다.
 var ErrImageInUse = errors.New("사용 중인 이미지(EXTRA=U)는 삭제할 수 없습니다")
 
+// ImageProgressDetail은 Docker Engine API(/images/create, /images/load) 스트림의
+// 구조화된 진행률 메타데이터(progressDetail)입니다.
+// Docker Engine v29+(API v1.52+)에서 레거시 문자열 필드(progress)가 제거됨에 따라
+// 실시간 진행률 바 및 전송량 계산의 기본 소스로 사용됩니다.
+type ImageProgressDetail struct {
+	Current    int64  `json:"current"`
+	Total      int64  `json:"total"`
+	Start      int64  `json:"start"`
+	HideCounts bool   `json:"hidecounts"`
+	Units      string `json:"units"`
+}
+
+// ImageErrorDetail은 Docker Engine API 스트림의 구조화된 오류 정보(errorDetail)입니다.
+type ImageErrorDetail struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// ImageStreamMessage는 POST /images/create 및 POST /images/load NDJSON 스트림의 단일 레코드입니다.
+type ImageStreamMessage struct {
+	ID             string               `json:"id"`
+	Status         string               `json:"status"`
+	Stream         string               `json:"stream"`
+	Progress       string               `json:"progress"`
+	ProgressDetail *ImageProgressDetail `json:"progressDetail"`
+	Error          string               `json:"error"`
+	ErrorDetail    *ImageErrorDetail    `json:"errorDetail"`
+}
+
+// ErrorMessage는 errorDetail.message를 우선 확인하고, 비어 있으면 레거시 error 문자열을 반환합니다.
+func (m ImageStreamMessage) ErrorMessage() string {
+	if m.ErrorDetail != nil {
+		if msg := strings.TrimSpace(m.ErrorDetail.Message); msg != "" {
+			return msg
+		}
+	}
+	return strings.TrimSpace(m.Error)
+}
+
+const defaultProgressBarWidth = 24
+
+// FormatProgressBytes는 진행률 바 옆에 표기할 전송 바이트 크기를 읽기 쉬운 문자열로 변환합니다.
+// 대용량 이미지(GB 이상)에서도 실시간 변화가 드러나도록 소수 둘째 자리까지 표시합니다.
+func FormatProgressBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const (
+		kB = 1000.0
+		mB = 1000.0 * kB
+		gB = 1000.0 * mB
+		tB = 1000.0 * gB
+	)
+	v := float64(n)
+	switch {
+	case v >= tB:
+		return fmt.Sprintf("%.2f TB", v/tB)
+	case v >= gB:
+		return fmt.Sprintf("%.2f GB", v/gB)
+	case v >= mB:
+		return fmt.Sprintf("%.1f MB", v/mB)
+	case v >= kB:
+		return fmt.Sprintf("%.1f kB", v/kB)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// FormatProgressBar는 current/total 비율을 지정한 폭(width)의 ASCII 진행률 바와 백분율(0~100)로 변환합니다.
+func FormatProgressBar(current, total int64, width int) (string, float64) {
+	if width <= 0 {
+		width = defaultProgressBarWidth
+	}
+	if total <= 0 {
+		return "[" + strings.Repeat(" ", width) + "]", 0
+	}
+	ratio := float64(current) / float64(total)
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	pct := ratio * 100.0
+	filled := int(ratio * float64(width))
+	switch {
+	case filled >= width:
+		return "[" + strings.Repeat("=", width) + "]", pct
+	case filled <= 0 && current <= 0:
+		return "[" + strings.Repeat(" ", width) + "]", pct
+	default:
+		return "[" + strings.Repeat("=", filled) + ">" + strings.Repeat(" ", width-filled-1) + "]", pct
+	}
+}
+
+// FormatProgressDetail은 구조화된 progressDetail로부터 진행률 바·백분율·전송량 문자열을 생성합니다.
+// progressDetail이 비어 있으면 구버전 Docker Engine 호환을 위해 legacyProgress 문자열로 폴백합니다.
+func FormatProgressDetail(detail *ImageProgressDetail, legacyProgress string) string {
+	if detail != nil {
+		units := strings.TrimSpace(detail.Units)
+		isBytes := units == "" || strings.EqualFold(units, "bytes")
+		if detail.Total > 0 {
+			bar, pct := FormatProgressBar(detail.Current, detail.Total, defaultProgressBarWidth)
+			if detail.HideCounts {
+				return fmt.Sprintf("%s %5.1f%%", bar, pct)
+			}
+			if isBytes {
+				return fmt.Sprintf("%s %5.1f%%  %s / %s", bar, pct, FormatProgressBytes(detail.Current), FormatProgressBytes(detail.Total))
+			}
+			cur := detail.Current
+			if cur < 0 {
+				cur = 0
+			}
+			return fmt.Sprintf("%s %5.1f%%  %d / %d %s", bar, pct, cur, detail.Total, units)
+		}
+		if detail.Current > 0 && !detail.HideCounts {
+			if isBytes {
+				return FormatProgressBytes(detail.Current)
+			}
+			return fmt.Sprintf("%d %s", detail.Current, units)
+		}
+	}
+	return strings.TrimSpace(legacyProgress)
+}
+
+// FormatImageStreamLine은 단일 ImageStreamMessage를 스트림 모달 표시용 한 줄 문자열로 포맷합니다.
+func FormatImageStreamLine(msg ImageStreamMessage) string {
+	id := strings.TrimSpace(msg.ID)
+	status := strings.TrimSpace(msg.Status)
+	prog := FormatProgressDetail(msg.ProgressDetail, msg.Progress)
+
+	if id != "" {
+		if prog != "" {
+			return fmt.Sprintf("%s: %-16s %s", id, status, prog)
+		}
+		return fmt.Sprintf("%s: %s", id, status)
+	}
+	if prog != "" {
+		if status != "" {
+			return fmt.Sprintf("%s %s", status, prog)
+		}
+		return prog
+	}
+	return status
+}
+
+type pullLayerState struct {
+	status    string
+	dlCurrent int64
+	dlTotal   int64
+	exCurrent int64
+	exTotal   int64
+	done      bool
+}
+
+// PullProgressTracker는 이미지 Pull 스트림의 레이어별 진행 상태를 집계하여
+// 상단 상태 배지 문자열(예: "PULLING 52% (3/10)")을 생성합니다.
+// 단일 스트림 소비 고루틴에서 사용하도록 설계되었습니다.
+type PullProgressTracker struct {
+	layers    map[string]*pullLayerState
+	lastBadge string
+}
+
+// NewPullProgressTracker는 빈 PullProgressTracker 인스턴스를 생성합니다.
+func NewPullProgressTracker() *PullProgressTracker {
+	return &PullProgressTracker{
+		layers: make(map[string]*pullLayerState),
+	}
+}
+
+// Update는 수신한 스트림 메시지로 레이어 상태를 갱신하고,
+// 상단 배지 문자열이 이전과 달라진 경우 (badge, true)를 반환합니다.
+func (pt *PullProgressTracker) Update(msg ImageStreamMessage) (string, bool) {
+	id := strings.TrimSpace(msg.ID)
+	if id == "" {
+		return pt.lastBadge, false
+	}
+	status := strings.TrimSpace(msg.Status)
+	lowerStatus := strings.ToLower(status)
+	if !isTrackedPullLayerStatus(lowerStatus) {
+		return pt.lastBadge, false
+	}
+
+	st, exists := pt.layers[id]
+	if !exists {
+		st = &pullLayerState{}
+		pt.layers[id] = st
+	}
+	st.status = lowerStatus
+
+	switch lowerStatus {
+	case "downloading":
+		if msg.ProgressDetail != nil && msg.ProgressDetail.Total > 0 {
+			st.dlTotal = msg.ProgressDetail.Total
+			st.dlCurrent = clampInt64Range(msg.ProgressDetail.Current, 0, st.dlTotal)
+		}
+	case "download complete":
+		if st.dlTotal > 0 {
+			st.dlCurrent = st.dlTotal
+		}
+	case "extracting":
+		if msg.ProgressDetail != nil && msg.ProgressDetail.Total > 0 {
+			st.exTotal = msg.ProgressDetail.Total
+			st.exCurrent = clampInt64Range(msg.ProgressDetail.Current, 0, st.exTotal)
+		}
+	case "pull complete", "already exists":
+		st.done = true
+		if st.dlTotal > 0 {
+			st.dlCurrent = st.dlTotal
+		}
+		if st.exTotal > 0 {
+			st.exCurrent = st.exTotal
+		}
+	}
+
+	badge := pt.Badge()
+	if badge == "" || badge == pt.lastBadge {
+		return pt.lastBadge, false
+	}
+	pt.lastBadge = badge
+	return badge, true
+}
+
+// Badge는 현재 집계된 레이어 진행률을 반영한 상태 배지 문자열을 반환합니다.
+func (pt *PullProgressTracker) Badge() string {
+	totalLayers := len(pt.layers)
+	if totalLayers == 0 {
+		return ""
+	}
+	var (
+		doneLayers     int
+		dlCurSum       int64
+		dlTotSum       int64
+		exCurSum       int64
+		exTotSum       int64
+		anyDownloading bool
+		anyExtracting  bool
+	)
+	for _, st := range pt.layers {
+		if st.done {
+			doneLayers++
+		}
+		if st.dlTotal > 0 {
+			dlTotSum += st.dlTotal
+			dlCurSum += st.dlCurrent
+		}
+		if st.exTotal > 0 {
+			exTotSum += st.exTotal
+			exCurSum += st.exCurrent
+		}
+		if st.status == "downloading" {
+			anyDownloading = true
+		} else if st.status == "extracting" {
+			anyExtracting = true
+		}
+	}
+
+	if dlTotSum > 0 && (anyDownloading || dlCurSum < dlTotSum) {
+		return fmt.Sprintf("PULLING %.0f%% (%d/%d)", calcClampedPct(dlCurSum, dlTotSum), doneLayers, totalLayers)
+	}
+	if exTotSum > 0 && anyExtracting {
+		return fmt.Sprintf("EXTRACTING %.0f%% (%d/%d)", calcClampedPct(exCurSum, exTotSum), doneLayers, totalLayers)
+	}
+	return fmt.Sprintf("RUNNING (%d/%d)", doneLayers, totalLayers)
+}
+
+func isTrackedPullLayerStatus(lowerStatus string) bool {
+	switch lowerStatus {
+	case "pulling fs layer", "waiting", "downloading", "verifying checksum",
+		"download complete", "extracting", "pull complete", "already exists":
+		return true
+	default:
+		return strings.HasPrefix(lowerStatus, "mounted from ")
+	}
+}
+
+func clampInt64Range(v, minVal, maxVal int64) int64 {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func calcClampedPct(cur, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	pct := float64(cur) * 100.0 / float64(total)
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
 // NormalizeImageRef는 이미지 참조 문자열을 (정규화 전체 ref, repository, tag)로 분리합니다.
 // 태그가 생략된 경우 ':latest'를 기본 태그로 부여합니다.
 func NormalizeImageRef(rawRef string) (fullRef, repo, tag string) {
