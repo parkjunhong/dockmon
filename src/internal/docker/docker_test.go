@@ -774,3 +774,105 @@ func TestListLocalDirEntriesSortingAndFilters(t *testing.T) {
 		t.Errorf("ResolveBrowseStartDir(valid) = %q, want %q", got, tmpDir)
 	}
 }
+
+func TestImageProgressDetailFormatAndTracker(t *testing.T) {
+	t.Parallel()
+
+	// 1) FormatProgressBytes 단위/정밀도 검증
+	byteCases := []struct {
+		in   int64
+		want string
+	}{
+		{-5, "0 B"},
+		{0, "0 B"},
+		{512, "512 B"},
+		{1500, "1.5 kB"},
+		{12_400_000, "12.4 MB"},
+		{1_250_000_000, "1.25 GB"},
+		{2_500_000_000_000, "2.50 TB"},
+	}
+	for _, tc := range byteCases {
+		if got := FormatProgressBytes(tc.in); got != tc.want {
+			t.Errorf("FormatProgressBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// 2) FormatProgressDetail: Docker Engine v29+ progressDetail 전용, hidecounts, 커스텀 단위, total 미제공, 레거시 폴백, 클램핑
+	if got := FormatProgressDetail(&ImageProgressDetail{Current: 1_250_000_000, Total: 2_500_000_000}, ""); !strings.Contains(got, "50.0%") || !strings.Contains(got, "1.25 GB / 2.50 GB") || !strings.Contains(got, "[============>") {
+		t.Errorf("FormatProgressDetail(bytes) = %q", got)
+	}
+	if got := FormatProgressDetail(&ImageProgressDetail{Current: 50, Total: 100, HideCounts: true}, ""); got != "[============>           ]  50.0%" {
+		t.Errorf("FormatProgressDetail(hidecounts) = %q", got)
+	}
+	if got := FormatProgressDetail(&ImageProgressDetail{Current: 2, Total: 4, Units: "layers"}, ""); !strings.Contains(got, "2 / 4 layers") || !strings.Contains(got, "50.0%") {
+		t.Errorf("FormatProgressDetail(custom units) = %q", got)
+	}
+	if got := FormatProgressDetail(&ImageProgressDetail{Current: 128_400_000, Total: 0}, ""); got != "128.4 MB" {
+		t.Errorf("FormatProgressDetail(no total) = %q, want '128.4 MB'", got)
+	}
+	if got := FormatProgressDetail(&ImageProgressDetail{Current: 300, Total: 100}, ""); !strings.Contains(got, "100.0%") || !strings.Contains(got, "[========================]") {
+		t.Errorf("FormatProgressDetail(clamp >100%%) = %q", got)
+	}
+	if got := FormatProgressDetail(&ImageProgressDetail{}, "[===>  ] 3MB/10MB"); got != "[===>  ] 3MB/10MB" {
+		t.Errorf("FormatProgressDetail(legacy fallback) = %q", got)
+	}
+
+	// 3) FormatImageStreamLine & ErrorMessage 우선순위
+	line := FormatImageStreamLine(ImageStreamMessage{
+		ID:             "1c14f6d6e602",
+		Status:         "Downloading",
+		ProgressDetail: &ImageProgressDetail{Current: 500_000_000, Total: 1_000_000_000},
+	})
+	if !strings.HasPrefix(line, "1c14f6d6e602: Downloading") || !strings.Contains(line, "50.0%") || !strings.Contains(line, "500.0 MB / 1.00 GB") {
+		t.Errorf("FormatImageStreamLine = %q", line)
+	}
+	errMsg := (ImageStreamMessage{
+		Error:       "legacy err",
+		ErrorDetail: &ImageErrorDetail{Code: 1, Message: "modern v29 error"},
+	}).ErrorMessage()
+	if errMsg != "modern v29 error" {
+		t.Errorf("ErrorMessage(errorDetail priority) = %q", errMsg)
+	}
+	if legacy := (ImageStreamMessage{Error: "legacy err"}).ErrorMessage(); legacy != "legacy err" {
+		t.Errorf("ErrorMessage(legacy fallback) = %q", legacy)
+	}
+
+	// 4) PullProgressTracker 전이 검증
+	tr := NewPullProgressTracker()
+	if badge, changed := tr.Update(ImageStreamMessage{ID: "layerA", Status: "Pulling fs layer"}); !changed || badge != "RUNNING (0/1)" {
+		t.Fatalf("step1 = (%q, %v), want ('RUNNING (0/1)', true)", badge, changed)
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{ID: "layerB", Status: "Pulling fs layer"}); !changed || badge != "RUNNING (0/2)" {
+		t.Fatalf("step2 = (%q, %v), want ('RUNNING (0/2)', true)", badge, changed)
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{
+		ID:             "layerA",
+		Status:         "Downloading",
+		ProgressDetail: &ImageProgressDetail{Current: 50, Total: 100},
+	}); !changed || badge != "PULLING 50% (0/2)" {
+		t.Fatalf("step3 = (%q, %v), want ('PULLING 50%% (0/2)', true)", badge, changed)
+	}
+	if _, changed := tr.Update(ImageStreamMessage{
+		ID:             "layerA",
+		Status:         "Downloading",
+		ProgressDetail: &ImageProgressDetail{Current: 50, Total: 100},
+	}); changed {
+		t.Fatalf("duplicate badge should report changed=false")
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{ID: "layerA", Status: "Download complete"}); !changed || badge != "RUNNING (0/2)" {
+		t.Fatalf("step4 = (%q, %v), want ('RUNNING (0/2)', true)", badge, changed)
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{
+		ID:             "layerA",
+		Status:         "Extracting",
+		ProgressDetail: &ImageProgressDetail{Current: 75, Total: 100},
+	}); !changed || badge != "EXTRACTING 75% (0/2)" {
+		t.Fatalf("step5 = (%q, %v), want ('EXTRACTING 75%% (0/2)', true)", badge, changed)
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{ID: "layerA", Status: "Pull complete"}); !changed || badge != "RUNNING (1/2)" {
+		t.Fatalf("step6 = (%q, %v), want ('RUNNING (1/2)', true)", badge, changed)
+	}
+	if badge, changed := tr.Update(ImageStreamMessage{ID: "layerB", Status: "Already exists"}); !changed || badge != "RUNNING (2/2)" {
+		t.Fatalf("step7 = (%q, %v), want ('RUNNING (2/2)', true)", badge, changed)
+	}
+}
