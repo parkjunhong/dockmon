@@ -827,3 +827,163 @@ func TestAppImageLoadE2E(t *testing.T) {
 	}
 	application.state.Modal.CloseAll()
 }
+
+func TestAppImagePullProgressDetailAndErrorDetailE2E(t *testing.T) {
+	t.Parallel()
+
+	midSent := make(chan struct{}, 1)
+	releaseFinal := make(chan struct{})
+	var failMode atomic.Bool
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.57")
+		_, _ = w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	})
+	mux.HandleFunc("/images/create", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		flusher, _ := w.(http.Flusher)
+
+		if failMode.Load() {
+			// Docker Engine v29+ errorDetail 전용 오류 응답
+			_, _ = w.Write([]byte(`{"errorDetail":{"code":1,"message":"manifest unknown: tag not found"}}` + "\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+
+		// Docker Engine v29+ progress 필드 제거, progressDetail만 전달되는 스트림 모사
+		chunks := []string{
+			`{"status":"Pulling from gitlab/gitlab-ee","id":"19.7.0-ee.0"}`,
+			`{"status":"Pulling fs layer","progressDetail":{},"id":"1c14f6d6e602"}`,
+			`{"status":"Downloading","progressDetail":{"current":1250000000,"total":2500000000},"id":"1c14f6d6e602"}`,
+		}
+		for _, ch := range chunks {
+			_, _ = w.Write([]byte(ch + "\n"))
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case midSent <- struct{}{}:
+		default:
+		}
+		<-releaseFinal
+
+		finalChunks := []string{
+			`{"status":"Download complete","progressDetail":{},"id":"1c14f6d6e602"}`,
+			`{"status":"Extracting","progressDetail":{"current":2500000000,"total":2500000000},"id":"1c14f6d6e602"}`,
+			`{"status":"Pull complete","progressDetail":{},"id":"1c14f6d6e602"}`,
+			`{"status":"Status: Downloaded newer image for gitlab/gitlab-ee:19.7.0-ee.0"}`,
+		}
+		for _, ch := range finalChunks {
+			_, _ = w.Write([]byte(ch + "\n"))
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfgMgr := config.NewManager(filepath.Join(t.TempDir(), "config.json"))
+	client := docker.NewClientWithHTTP(srv.URL, srv.Client())
+	col, err := docker.NewCollector(context.Background(), docker.CollectorOptions{
+		ShowAllContainers: true,
+		ShowAllImages:     true,
+		Client:            client,
+		SystemdIndex:      docker.NewSystemdUnitIndex(time.Minute, time.Second, []docker.ScanTarget{}, nil),
+		TrafficMonitor:    network.NewTrafficMonitor(false, 0),
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	store := docker.NewDataStore(col, 10.0)
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(140, 32)
+
+	application, err := NewApp(Options{
+		Store:         store,
+		ConfigManager: cfgMgr,
+		VersionTitle:  "dockmon v2.0.7 (test)",
+		ShortTitle:    "dockmon v2.0.7",
+		Screen:        sim,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	application.runCtx = context.Background()
+	application.activeScreen = sim
+
+	// 1) 진행 중인 v29+ Pull 스트림 검증 (바, %, GB, 상단 배지)
+	application.startImagePull("gitlab/gitlab-ee:19.7.0-ee.0")
+	select {
+	case <-midSent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for mid pull chunk")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	sawMidProgress := false
+	for time.Now().Before(deadline) {
+		plain := application.state.Modal.Stream.PlainText()
+		if strings.Contains(plain, "50.0%") && strings.Contains(plain, "1.25 GB / 2.50 GB") {
+			sawMidProgress = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !sawMidProgress {
+		close(releaseFinal)
+		t.Fatalf("expected live progressDetail bar/percent/bytes in StreamModal, got: %q", application.state.Modal.Stream.PlainText())
+	}
+
+	// StreamModal 렌더링 후 상단 상태 배지에 PULLING 50% (0/1) 표출 확인
+	application.state.Modal.Stream.RenderWithFocus(sim, ui.ResolveTheme(config.ThemeTokyoNight), 140, true, false)
+	sim.Show()
+	var screenText strings.Builder
+	w, h := sim.Size()
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r, _, _, _ := sim.GetContent(x, y)
+			if r == 0 {
+				r = ' '
+			}
+			screenText.WriteRune(r)
+		}
+		screenText.WriteByte('\n')
+	}
+	if !strings.Contains(screenText.String(), "[PULLING 50% (0/1)]") {
+		close(releaseFinal)
+		t.Fatalf("expected header badge [PULLING 50%% (0/1)] on rendered screen")
+	}
+
+	close(releaseFinal)
+	application.bgWg.Wait()
+
+	finalPlain := application.state.Modal.Stream.PlainText()
+	if !strings.Contains(finalPlain, "1c14f6d6e602: Pull complete") || !strings.Contains(finalPlain, "이미지 Pull 완료") {
+		t.Fatalf("unexpected final pull output: %q", finalPlain)
+	}
+	application.state.Modal.CloseAll()
+
+	// 2) Docker Engine v29+ errorDetail 전용 오류 응답 처리 검증
+	failMode.Store(true)
+	application.startImagePull("gitlab/gitlab-ee:nonexistent")
+	application.bgWg.Wait()
+
+	errPlain := application.state.Modal.Stream.PlainText()
+	if !strings.Contains(errPlain, "manifest unknown: tag not found") || !strings.Contains(errPlain, "Pull 실패") {
+		t.Fatalf("expected errorDetail message in StreamModal, got: %q", errPlain)
+	}
+	application.state.Modal.CloseAll()
+}

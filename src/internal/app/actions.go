@@ -470,6 +470,7 @@ func (a *App) startImagePull(fullRef string) {
 		}
 
 		var pullErrMsg string
+		tracker := docker.NewPullProgressTracker()
 		scanner := bufio.NewScanner(rc)
 		scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 		for scanner.Scan() {
@@ -477,32 +478,27 @@ func (a *App) startImagePull(fullRef string) {
 			if len(rawLine) == 0 {
 				continue
 			}
-			var msg struct {
-				ID       string `json:"id"`
-				Status   string `json:"status"`
-				Progress string `json:"progress"`
-				Error    string `json:"error"`
-			}
+			var msg docker.ImageStreamMessage
 			if uErr := json.Unmarshal(rawLine, &msg); uErr != nil {
 				sm.AppendLine(string(rawLine))
 				continue
 			}
-			if msg.Error != "" {
-				pullErrMsg = msg.Error
-				sm.AppendLine("\x1b[31m[ERROR] " + msg.Error + "\x1b[0m")
+			if errTxt := msg.ErrorMessage(); errTxt != "" {
+				pullErrMsg = errTxt
+				sm.AppendLine("\x1b[31m[ERROR] " + errTxt + "\x1b[0m")
 				continue
 			}
-			line := msg.Status
-			if msg.ID != "" {
-				line = fmt.Sprintf("%s: %s", msg.ID, msg.Status)
-			}
-			if msg.Progress != "" {
-				line += " " + msg.Progress
+			line := docker.FormatImageStreamLine(msg)
+			if strings.TrimSpace(line) == "" {
+				continue
 			}
 			if msg.ID != "" {
 				sm.UpsertLayerLine(msg.ID, line)
 			} else {
 				sm.AppendLine(line)
+			}
+			if badge, changed := tracker.Update(msg); changed {
+				sm.SetStatusBadge(badge)
 			}
 		}
 		scanErr := scanner.Err()
@@ -674,25 +670,12 @@ func (a *App) startImageLoad(res ui.ImageLoadResult) {
 			if len(rawLine) == 0 {
 				continue
 			}
-			var msg struct {
-				ID          string `json:"id"`
-				Status      string `json:"status"`
-				Progress    string `json:"progress"`
-				Stream      string `json:"stream"`
-				Error       string `json:"error"`
-				ErrorDetail struct {
-					Message string `json:"message"`
-				} `json:"errorDetail"`
-			}
+			var msg docker.ImageStreamMessage
 			if uErr := json.Unmarshal(rawLine, &msg); uErr != nil {
 				sm.AppendLine(string(rawLine))
 				continue
 			}
-			errTxt := strings.TrimSpace(msg.Error)
-			if errTxt == "" {
-				errTxt = strings.TrimSpace(msg.ErrorDetail.Message)
-			}
-			if errTxt != "" {
+			if errTxt := msg.ErrorMessage(); errTxt != "" {
 				loadErrMsg = errTxt
 				sm.AppendLine("\x1b[31m[ERROR] " + errTxt + "\x1b[0m")
 				continue
@@ -710,13 +693,7 @@ func (a *App) startImageLoad(res ui.ImageLoadResult) {
 				}
 				continue
 			}
-			line := msg.Status
-			if msg.ID != "" {
-				line = fmt.Sprintf("%s: %s", msg.ID, msg.Status)
-			}
-			if msg.Progress != "" {
-				line += " " + msg.Progress
-			}
+			line := docker.FormatImageStreamLine(msg)
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
