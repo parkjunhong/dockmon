@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -406,5 +408,44 @@ func TestStepSpinnerLifecycleAndCancel(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "테스트 작업") || !strings.Contains(buf.String(), "완료") {
 		t.Errorf("spinner output unexpected: %q", buf.String())
+	}
+}
+
+func TestNewTUISignalContextPreservesChildSIGINT(t *testing.T) {
+	tuiCtx, stop := newTUISignalContext(context.Background())
+	defer stop()
+
+	// 1. OS SIGINT가 유입되어도 tuiCtx는 취소되지 않아야 함 (TUI 즉시 종료 방지)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatalf("send SIGINT to self: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := tuiCtx.Err(); err != nil {
+		t.Fatalf("tuiCtx should ignore SIGINT, got err=%v", err)
+	}
+
+	// 2. execve로 기동된 자식 프로세스는 SIG_IGN을 상속받지 않고 SIGINT에 의해 정상 종료되어야 함
+	cmd := exec.CommandContext(tuiCtx, "sleep", "10")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		if killErr := cmd.Process.Kill(); killErr != nil {
+			t.Logf("cleanup kill error: %v", killErr)
+		}
+		t.Fatalf("send SIGINT to child: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		if killErr := cmd.Process.Kill(); killErr != nil {
+			t.Logf("cleanup kill error: %v", killErr)
+		}
+		t.Fatal("child process ignored SIGINT (SIG_IGN inherited from parent)")
 	}
 }

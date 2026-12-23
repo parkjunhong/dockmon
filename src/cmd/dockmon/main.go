@@ -26,7 +26,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.16.4"
+const FileVersion = "2026.12.23.1"
 
 type exitError struct {
 	code int
@@ -80,12 +80,13 @@ func defaultRuntimeDeps() runtimeDeps {
 			return collector.CollectOnce(ctx), nil
 		},
 		runTUI: func(ctx context.Context, cfgMgr *config.Manager, collectorOpts docker.CollectorOptions, intervalSec float64, bridgePort int, bridgeSock string, osc52Supported *bool) error {
-			// TUI 실행 중에는 tcell Raw 모드(ISIG 해제)에 더해 비정상 PTY/SSH 환경에서
-			// OS SIGINT가 유입되어 dockmon이 즉시 종료되는 것을 방지합니다(SIGTERM은 정상 종료 유지).
-			signal.Ignore(os.Interrupt)
-			defer signal.Reset(os.Interrupt)
+			// TUI 실행 중 OS SIGINT가 유입되어 dockmon이 즉시 종료되는 것을 방지하되,
+			// signal.Ignore(SIG_IGN)는 execve 시 내부 터미널([5]) 자식 프로세스로 상속되어
+			// tail -f 등 포그라운드 명령의 Ctrl+C 중단을 막으므로 signal.Notify 기반 핸들러를 사용합니다.
+			tuiCtx, stopSignals := newTUISignalContext(ctx)
+			defer stopSignals()
 
-			collector, err := docker.NewCollector(ctx, collectorOpts)
+			collector, err := docker.NewCollector(tuiCtx, collectorOpts)
 			if err != nil {
 				return err
 			}
@@ -102,8 +103,24 @@ func defaultRuntimeDeps() runtimeDeps {
 			if err != nil {
 				return err
 			}
-			return application.Run(ctx)
+			return application.Run(tuiCtx)
 		},
+	}
+}
+
+// newTUISignalContext는 TUI 실행 중 OS SIGINT 유입으로 인한 dockmon 즉시 종료를 방지하면서도
+// 자식 프로세스(내부 터미널 쉘 및 tail -f 등 포그라운드 명령)에 SIG_IGN이 상속되지 않도록
+// signal.Notify 기반 핸들러를 등록하고 SIGTERM 전용 컨텍스트를 반환합니다.
+func newTUISignalContext(parent context.Context) (context.Context, func()) {
+	if parent.Err() != nil {
+		return parent, func() {}
+	}
+	ignCh := make(chan os.Signal, 1)
+	signal.Notify(ignCh, os.Interrupt)
+	tuiCtx, stopTerm := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	return tuiCtx, func() {
+		stopTerm()
+		signal.Stop(ignCh)
 	}
 }
 
