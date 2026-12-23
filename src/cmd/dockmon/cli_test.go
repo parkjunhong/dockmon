@@ -431,7 +431,9 @@ func TestNewTUISignalContextPreservesChildSIGINT(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		_ = cmd.Process.Kill()
+		if killErr := cmd.Process.Kill(); killErr != nil {
+			t.Logf("cleanup kill error: %v", killErr)
+		}
 		t.Fatalf("send SIGINT to child: %v", err)
 	}
 	done := make(chan error, 1)
@@ -441,7 +443,9 @@ func TestNewTUISignalContextPreservesChildSIGINT(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		_ = cmd.Process.Kill()
+		if killErr := cmd.Process.Kill(); killErr != nil {
+			t.Logf("cleanup kill error: %v", killErr)
+		}
 		t.Fatal("child process ignored SIGINT (SIG_IGN inherited from parent)")
 	}
 }
