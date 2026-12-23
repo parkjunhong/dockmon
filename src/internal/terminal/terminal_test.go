@@ -11,6 +11,8 @@ package terminal
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
 	"testing"
 	"time"
@@ -325,4 +327,62 @@ func TestWorkspaceUnifiedMonitorLeafDockSwapResizeAndPrune(t *testing.T) {
 	if !closedAny || !empty || ws.HasLeaves() || ws.MonitorLeaf() != nil {
 		t.Fatalf("PruneExited after last terminal exit = (%v, %v), hasLeaves=%v mon=%+v", closedAny, empty, ws.HasLeaves(), ws.MonitorLeaf())
 	}
+}
+
+func TestRealPTYPaneCtrlCInterruptsForegroundCommand(t *testing.T) {
+	// TUI와 동일하게 signal.Notify(SIGINT) 핸들러가 등록된 상태에서
+	// 내부 터미널의 포그라운드 명령(tail -f)이 Ctrl+C로 즉시 중단되는지 검증합니다.
+	ignCh := make(chan os.Signal, 1)
+	signal.Notify(ignCh, os.Interrupt)
+	defer signal.Stop(ignCh)
+
+	notifyCh := make(chan struct{}, 32)
+	ws := NewWorkspace("/bin/sh", func() {
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
+	})
+	defer ws.CloseAll()
+
+	ok, err := ws.EnsureOpen()
+	if err != nil || !ok {
+		t.Fatalf("real PTY EnsureOpen failed: ok=%v err=%v", ok, err)
+	}
+	ws.Layout(Rect{Y: 1, X: 0, H: 20, W: 80})
+
+	leaf := ws.ActiveLeaf()
+	if leaf == nil || !leaf.Pane.SendBytes([]byte("echo START_\"\"MARK; tail -f /dev/null\n")) {
+		t.Fatalf("failed to start foreground command in PTY")
+	}
+
+	waitForText := func(needle string, timeout time.Duration) string {
+		deadline := time.After(timeout)
+		for {
+			txt := leaf.Pane.Emulator().GetSelectedText(0, 0, 19, 79)
+			if strings.Contains(txt, needle) {
+				return txt
+			}
+			select {
+			case <-notifyCh:
+			case <-time.After(30 * time.Millisecond):
+			case <-deadline:
+				t.Fatalf("timeout waiting for %q; screen=%q", needle, txt)
+			}
+		}
+	}
+
+	waitForText("START_MARK", 3*time.Second)
+
+	// Ctrl+C 전송으로 tail -f 중단
+	if !leaf.Pane.SendKey(tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)) {
+		t.Fatalf("failed to send Ctrl+C to PTY")
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	// 쉘이 다시 프롬프트로 복귀해 새 명령을 실행할 수 있어야 함
+	if !leaf.Pane.SendBytes([]byte("echo INTERRUPTED_\"\"OK\n")) {
+		t.Fatalf("failed to send follow-up command to PTY")
+	}
+	waitForText("INTERRUPTED_OK", 3*time.Second)
 }
