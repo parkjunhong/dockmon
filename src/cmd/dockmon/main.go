@@ -23,10 +23,11 @@ import (
 	"github.com/parkjunhong/dockmon/src/internal/clipboard"
 	"github.com/parkjunhong/dockmon/src/internal/config"
 	"github.com/parkjunhong/dockmon/src/internal/docker"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.28.1"
 
 type exitError struct {
 	code int
@@ -69,7 +70,7 @@ func defaultRuntimeDeps() runtimeDeps {
 	return runtimeDeps{
 		isTTY:          defaultIsTTY,
 		isStderrTTY:    isStderrTTY,
-		detectDA2:      clipboard.DetectTerminalOSC52Support,
+		detectDA2:      clipbridge.DetectTerminalOSC52Support,
 		runBridge:      clipboard.RunBridgeServer,
 		setupSSHBridge: clipboard.SetupLocalSSHBridge,
 		collectOnce: func(ctx context.Context, opts docker.CollectorOptions) (docker.MonitorSnapshot, error) {
@@ -291,7 +292,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	}
 	var osc52Supported *bool
 	if deps.detectDA2 != nil {
-		osc52Supported = deps.detectDA2(clipboard.DefaultDA2Timeout)
+		osc52Supported = deps.detectDA2(clipbridge.DefaultDA2Timeout)
 		debugLog(stderr, opts.Verbose, "DA2 osc52_supported=%v", osc52Supported)
 	}
 	if err := deps.runTUI(ctx, cfgMgr, collectorOpts, effInterval, effBridgePort, sockPath, osc52Supported); err != nil {

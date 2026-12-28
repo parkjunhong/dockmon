@@ -6,6 +6,10 @@
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher
 // =======================================
 
+// Package clipboard는 dockmon CLI(--clipboard-bridge, --setup-ssh-bridge) 하위 호환을 위한
+// Write-Only 클립보드 브릿지 데몬 어댑터 및 로컬 SSH 브릿지 설정기를 제공합니다.
+// 프로토콜 코덱, 클라이언트, 로컬 OS CLI/X11(CLIPBOARD+PRIMARY), OSC 52, DA2 판별 및 통합 복사 로직은
+// github.com/parkjunhong/ssh-clip-bridge/src/clipbridge 모듈을 직접 사용합니다.
 package clipboard
 
 import (
@@ -19,7 +23,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
+
+// FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
+const FileVersion = "2026.12.28.1"
 
 // BridgeServerOptions는 Write-Only 클립보드 브릿지 데몬 실행 옵션입니다.
 type BridgeServerOptions struct {
@@ -39,11 +48,11 @@ func RunBridgeServer(ctx context.Context, opts BridgeServerOptions) error {
 		logOut = io.Discard
 	}
 
-	var local *LocalWriter
+	var local *clipbridge.LocalWriter
 	handler := opts.Handler
 	if handler == nil {
-		RefreshGUIEnvFromSystemd(ctx)
-		local = NewLocalWriter(true, true)
+		clipbridge.RefreshGUIEnvFromSystemd(ctx)
+		local = clipbridge.NewLocalWriter(true, true)
 		defer local.Close()
 		handler = func(hctx context.Context, text string) error {
 			_, err := local.Write(hctx, text)
@@ -191,23 +200,23 @@ func handleBridgeConn(ctx context.Context, conn net.Conn, handler func(context.C
 		}
 	}()
 
-	if err := conn.SetDeadline(time.Now().Add(ServerClientTimeout)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(clipbridge.ServerClientTimeout)); err != nil {
 		return
 	}
 
-	text, err := ReadFrame(conn)
+	text, err := clipbridge.ReadFrame(conn)
 	if err != nil {
-		writeBridgeResp(conn, BridgeResponseErr)
+		writeBridgeResp(conn, clipbridge.ResponseErr)
 		return
 	}
 
-	hctx, cancel := context.WithTimeout(ctx, ServerClientTimeout)
+	hctx, cancel := context.WithTimeout(ctx, clipbridge.ServerClientTimeout)
 	defer cancel()
 	if err := handler(hctx, text); err != nil {
-		writeBridgeResp(conn, BridgeResponseErr)
+		writeBridgeResp(conn, clipbridge.ResponseErr)
 		return
 	}
-	writeBridgeResp(conn, BridgeResponseOK)
+	writeBridgeResp(conn, clipbridge.ResponseOK)
 }
 
 func writeBridgeResp(conn net.Conn, resp string) {
