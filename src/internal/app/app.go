@@ -19,13 +19,13 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/parkjunhong/dockmon/src/internal/clipboard"
 	"github.com/parkjunhong/dockmon/src/internal/config"
 	"github.com/parkjunhong/dockmon/src/internal/docker"
 	"github.com/parkjunhong/dockmon/src/internal/input"
 	"github.com/parkjunhong/dockmon/src/internal/network"
 	"github.com/parkjunhong/dockmon/src/internal/terminal"
 	"github.com/parkjunhong/dockmon/src/internal/ui"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // ErrMissingDependency는 App 초기화에 필수인 Store 또는 ConfigManager가 nil일 때 반환됩니다.
@@ -45,7 +45,7 @@ type Options struct {
 	OSC52Supported   *bool
 	BridgePort       int
 	BridgeSocketPath string
-	CopyFunc         func(ctx context.Context, text string) clipboard.CopyResult
+	CopyFunc         func(ctx context.Context, text string) (clipbridge.CopyResult, error)
 }
 
 // App은 tcell 화면 수명주기, DataStore 실시간 구독, 설정 핫리로드, 10종 모달,
@@ -65,7 +65,7 @@ type App struct {
 	osc52Supported     *bool
 	bridgePortOverride int
 	bridgeSocketPath   string
-	copyFn             func(ctx context.Context, text string) clipboard.CopyResult
+	copyFn             func(ctx context.Context, text string) (clipbridge.CopyResult, error)
 
 	runCtx        context.Context
 	bgWg          sync.WaitGroup

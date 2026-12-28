@@ -102,7 +102,7 @@ func (v *CopyBufferView) Render(screen tcell.Screen, theme Theme) {
 	}
 	bridgeTip := ""
 	if v.OSC52Sent && mw >= 120 {
-		bridgeTip = "  |  무팝업 복사: 로컬 PC에서 dockmon --setup-ssh-bridge"
+		bridgeTip = "  |  무팝업 복사: 로컬 PC에 ssh-clip-bridge 설치 (기존: setup --migrate)"
 	}
 	footer := fmt.Sprintf(" 총 %d줄 (%d자)%s  |  [↑/↓] 스크롤  [Esc/Enter/q/F9] 닫기%s ",
 		len(v.Lines), len([]rune(v.Text)), scrollInfo, bridgeTip)

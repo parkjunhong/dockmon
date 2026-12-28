@@ -22,12 +22,12 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/parkjunhong/dockmon/src/internal/clipboard"
 	"github.com/parkjunhong/dockmon/src/internal/config"
 	"github.com/parkjunhong/dockmon/src/internal/docker"
 	"github.com/parkjunhong/dockmon/src/internal/network"
 	"github.com/parkjunhong/dockmon/src/internal/terminal"
 	"github.com/parkjunhong/dockmon/src/internal/ui"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 func newTestDockerServer(t *testing.T) *httptest.Server {
@@ -384,9 +384,9 @@ func TestAppCopyOSC52FallbackAndF9CopyView(t *testing.T) {
 		ShortTitle:     "dockmon v2.0.0-dev",
 		Screen:         sim,
 		OSC52Supported: &vteUnsupported,
-		CopyFunc: func(_ context.Context, text string) clipboard.CopyResult {
+		CopyFunc: func(_ context.Context, text string) (clipbridge.CopyResult, error) {
 			copiedByFn = text
-			return clipboard.CopyResult{OK: true, Channel: "OSC52"}
+			return clipbridge.CopyResult{Method: "OSC52", Verified: false}, nil
 		},
 	})
 	if err != nil {

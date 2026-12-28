@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/parkjunhong/dockmon/src/internal/config"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // ~/.ssh/config 마커 블록 경계 문자열 상수입니다.
@@ -38,6 +39,7 @@ type SetupOptions struct {
 	Stderr            io.Writer
 	LookupEnv         func(string) string
 	IsGraphicalActive func(context.Context) bool
+	ProbeBridge       func(ctx context.Context, socketPath string, port int) bool
 	RunCommand        func(ctx context.Context, name string, args ...string) error
 }
 
@@ -154,6 +156,17 @@ func SetupLocalSSHBridge(ctx context.Context, opts SetupOptions) error {
 		return nil
 	}
 
+	// 공용 ssh-clip-bridge 또는 기존 브릿지 리스너가 이미 동작 중인 경우 중복 설치하지 않고 기존 상태를 유지합니다.
+	probeFn := opts.ProbeBridge
+	if probeFn == nil {
+		probeFn = clipbridge.ProbeBridge
+	}
+	if probeFn(ctx, "", port) {
+		fmt.Fprintf(stdout, "[INFO] 클립보드 브릿지 리스너(127.0.0.1:%d)가 이미 실행 중이므로 중복 설정을 건너뜁니다.\n", port)
+		fmt.Fprintln(stdout, "[INFO] 공용 ssh-clip-bridge로 전환하려면 'ssh-clip-bridge setup --migrate'를 실행하세요.")
+		return nil
+	}
+
 	home := opts.HomeDir
 	if home == "" {
 		var err error
@@ -249,6 +262,7 @@ func SetupLocalSSHBridge(ctx context.Context, opts SetupOptions) error {
 	}
 
 	fmt.Fprintln(stdout, "[INFO] 이미 열려 있던 SSH 세션은 새 SSH 접속부터 즉시 무팝업 원격 복사가 적용됩니다.")
+	fmt.Fprintln(stdout, "[INFO] 공용 ssh-clip-bridge(CLIPBOARD+PRIMARY)로 전환하려면: ssh-clip-bridge setup --migrate")
 	return nil
 }
 
