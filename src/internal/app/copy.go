@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/parkjunhong/dockmon/src/internal/clipboard"
 	"github.com/parkjunhong/dockmon/src/internal/config"
 	"github.com/parkjunhong/dockmon/src/internal/docker"
 	"github.com/parkjunhong/dockmon/src/internal/network"
 	"github.com/parkjunhong/dockmon/src/internal/ui"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 func (a *App) openCopyView(screen tcell.Screen, title, text string, osc52Sent bool) {
@@ -54,9 +54,10 @@ func (a *App) copyText(label, text string) {
 		ctx = context.Background()
 	}
 
-	var res clipboard.CopyResult
+	var res clipbridge.CopyResult
+	var copyErr error
 	if a.copyFn != nil {
-		res = a.copyFn(ctx, text)
+		res, copyErr = a.copyFn(ctx, text)
 	} else {
 		port := gen.ClipboardBridgePort
 		if a.bridgePortOverride > 0 {
@@ -66,15 +67,13 @@ func (a *App) copyText(label, text string) {
 		if sockPath == "" {
 			sockPath = config.ResolveClipboardBridgeSocketPath()
 		}
-		isRemote := clipboard.IsRemoteSSHSession()
-		res = clipboard.Copy(ctx, text, clipboard.CopyOptions{
-			BridgePort:       port,
-			BridgeSocketPath: sockPath,
-			AllowLocalCLI:    !isRemote,
-			AllowLocalX11:    false, // TUI 단발 프로세스에서는 상주 브릿지 또는 CLI 사용
-			AllowBridge:      true,
-			AllowOSC52:       true,
-		})
+		opts := clipbridge.DefaultCopyOptions()
+		opts.Bridge = clipbridge.BridgeOptions{
+			Port:       port,
+			SocketPath: sockPath,
+		}
+		opts.AllowLocalX11 = false // TUI 단발 프로세스에서는 상주 브릿지 또는 CLI 사용
+		res, copyErr = clipbridge.Copy(ctx, text, opts)
 	}
 
 	lines := strings.Count(text, "\n") + 1
@@ -84,12 +83,19 @@ func (a *App) copyText(label, text string) {
 		detail = fmt.Sprintf("%d줄, %d자", lines, runes)
 	}
 
-	if res.OK {
-		if res.Channel == "OSC52" && clipboard.ShouldOpenCopyView(gen.OSC52CopyPopup, a.osc52Supported) {
+	if copyErr == nil {
+		if res.Method == "OSC52" && clipbridge.ShouldOpenCopyPopup(gen.OSC52CopyPopup, a.osc52Supported) {
 			a.openCopyView(a.activeScreen, label, text, true)
+			if res.SetupHint != "" {
+				a.state.SetStatus(fmt.Sprintf("%s: 브릿지 미연결로 OSC 52 폴백 (공용 ssh-clip-bridge 설치 권장)", label), 5*time.Second)
+			}
 			return
 		}
-		a.state.SetStatus(fmt.Sprintf("%s 복사 완료 [%s] (%s)", label, res.Channel, detail), 4*time.Second)
+		note := fmt.Sprintf("%s 복사 완료 [%s] (%s)", label, res.Method, detail)
+		if res.SetupHint != "" {
+			note = fmt.Sprintf("%s · 브릿지 미연결(ssh-clip-bridge 설치 권장)", note)
+		}
+		a.state.SetStatus(note, 4*time.Second)
 		return
 	}
 
